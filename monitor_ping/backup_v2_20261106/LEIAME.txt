@@ -1,0 +1,100 @@
+MONITOR DE FILIAIS v2.0 (05/11/2026)
+====================================
+
+O que faz
+---------
+Monitora o link principal de cada filial. A cada 60 segundos manda 5 pings
+para o IP de cada filial e guarda latencia, perda de pacotes e jitter
+(variacao da latencia).
+
+  - Painel em http://<servidor>:8765
+      Visao geral ..... status de todas as filiais, disponibilidade de
+                        hoje/7/30 dias, calendario do mes (todas as filiais)
+      Pagina da filial  graficos de latencia, perda, jitter e disponibilidade
+                        por dia (24 h / 7 dias / 30 dias), calendario do mes,
+                        quedas e retornos
+      Relatorio mensal  disponibilidade por filial e por operadora, variacao
+                        contra o mes anterior, meta, tempo indisponivel,
+                        exportacao CSV para o Excel
+      Cadastro ........ filial, IP, operadora, circuito, velocidade, contato
+  - E-mail quando uma filial fica 3 rodadas seguidas sem nenhuma resposta
+    (FORA) e quando volta, com operadora, circuito e telefone do suporte.
+  - E-mail diario as 08:00 com o dia anterior. Se ele NAO chegar, o monitor
+    esta parado.
+
+Cores do calendario (meta 97%)
+  azul escuro ... 100%          azul claro ... na meta (97%)
+  rosa .......... pouco abaixo  vermelho ..... 10 pontos ou mais abaixo
+  cinza ......... sem medicao (monitor parado ou filial ainda nao cadastrada)
+
+Status
+  OK         respondeu na ultima rodada (mesmo com alguma perda)
+  FALHANDO   1 ou 2 rodadas sem resposta (ainda nao avisou)
+  FORA       3 rodadas sem resposta: e-mail enviado; nao repete ate voltar
+  PAUSADO    nao esta sendo pingada
+
+INSTALACAO NO SERVIDOR
+----------------------
+1. Instalar o Python 3.12 PARA TODOS OS USUARIOS (Windows Server 2012 R2 ou
+   mais novo). Baixar de python.org e rodar como administrador:
+       python-3.12.10-amd64.exe /quiet InstallAllUsers=1 PrependPath=1
+2. Copiar a pasta para C:\MonitorPing no servidor. NAO copiar monitor.db e
+   monitor.log (sao do teste).
+3. Rodar uma vez: botao direito em instalar_servidor.bat > Executar como
+   administrador. Ele cria o config.ini padrao.
+4. Editar C:\MonitorPing\config.ini no Bloco de Notas:
+     [web]    endereco = 0.0.0.0     (para abrir o painel de outras maquinas)
+              usuario / senha        (senha do painel; recomendado)
+     [email]  ativo = sim, servidor, porta, seguranca, usuario, senha,
+              remetente, destinatarios
+   O config.ini tem senhas: nao mandar por e-mail nem chat.
+5. Rodar de novo instalar_servidor.bat como administrador. Ele:
+     - cria a tarefa agendada "Monitor de Filiais" (conta SYSTEM, inicia com
+       o Windows sem ninguem logado, e a cada 5 minutos religa o monitor se
+       ele tiver parado);
+     - libera a porta 8765 no firewall (redes de dominio e privada);
+     - inicia o monitor e confere se respondeu.
+6. No seu PC: abrir http://NOMEDOSERVIDOR:8765 > Cadastro > Testar e-mail.
+   Cadastrar as filiais.
+7. Prova final: reiniciar o servidor uma vez e conferir que o painel voltou
+   sozinho.
+
+Mudou o config.ini: no painel, Cadastro > Encerrar monitor. A tarefa religa
+em ate 5 minutos ja com o config novo.
+Desinstalar: desinstalar_servidor.bat como administrador (nao apaga o
+historico).
+
+TESTE NO SEU PC
+---------------
+iniciar.bat abre o monitor e o painel em http://localhost:8765 (o PC precisa
+alcancar as filiais pela rede/VPN). Para parar: Cadastro > Encerrar monitor,
+ou parar.bat. instalar_servidor.bat tambem funciona no PC (como administrador)
+se quiser testar a tarefa agendada; desinstalar_servidor.bat desfaz.
+
+Arquivos
+--------
+  monitor_ping.py ....... o programa (so biblioteca padrao do Python)
+  painel.html ........... as telas do painel
+  config.ini ............ configuracao (criado na primeira execucao)
+  monitor.db ............ historico (SQLite): cada ping por 90 dias; o resumo
+                          por dia (calendario/relatorio) fica para sempre
+  monitor.log ........... quedas, retornos, e-mails e erros
+
+Como os numeros sao calculados
+------------------------------
+- Disponibilidade = rodadas com pelo menos 1 resposta / rodadas medidas.
+  So conta o tempo em que o monitor estava rodando.
+- Tempo indisponivel = rodadas sem resposta x intervalo (estimativa).
+- Perda = pings sem resposta / pings enviados. Jitter = media da diferenca
+  entre pings seguidos da mesma rodada.
+
+Limitacoes
+----------
+- Se a rede do proprio servidor cair, todas as filiais aparecem FORA e o
+  e-mail tambem nao sai. A falta do e-mail diario e o sinal.
+- Equipamento que bloqueia ping aparece sempre FORA.
+- O painel usa senha simples (HTTP sem criptografia): serve para a rede
+  interna, nao para expor na internet.
+- Testado aqui com servidor de e-mail falso e historico simulado. NAO
+  testado ainda: envio pelo servidor de e-mail real, instalacao como tarefa
+  agendada (precisa administrador) e pings para as filiais de verdade.

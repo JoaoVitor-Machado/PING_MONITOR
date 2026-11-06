@@ -1,0 +1,135 @@
+MONITOR DE FILIAIS v3.1 (06/11/2026)
+====================================
+
+O que faz
+---------
+Monitora as filiais por ping. Cada filial tem varios dispositivos (roteador
+principal, impressora, PC, servidor, camera...). A cada 30 segundos manda 5
+pings para cada dispositivo e guarda latencia, perda de pacotes e jitter.
+
+Painel: http://<servidor>:8765
+  Visao geral ..... um cartao por filial (status do link, latencia, perda,
+                    dispositivos respondendo, ultimos 30 dias), calendario do
+                    mes com todas as filiais, ultimas quedas
+  Pagina da filial  lista de dispositivos; graficos do dispositivo escolhido
+                    (linha do tempo, latencia, perda, jitter) de 1 hora a 30
+                    dias, ou de/ate livre; ARRASTE no grafico para dar zoom;
+                    calendario do mes; quedas e retornos
+  Relatorio ....... filiais da pior para a melhor contra a meta de 97%,
+                    variacao contra o mes anterior, por operadora, Excel (CSV)
+  Cadastro ........ filiais e dispositivos, um a um ou colando uma lista
+  Mapa ............ mapa real (OpenStreetMap) com um pino por filial no
+                    lugar dela e linhas saindo da matriz; pino vermelho
+                    pulsando = sem link. Botao "Esquema" mostra o desenho
+                    antigo. O mapa vem da internet pelo navegador de quem
+                    abre o painel; sem internet, aparece o esquema.
+                    Localizacao: Cadastro > filial > CEP (procura sozinho;
+                    arraste o pino se nao cair em cima). Ou cole as
+                    coordenadas do Google Maps (botao direito no lugar >
+                    clicar nos numeros). A matriz tem o mesmo campo.
+  Modo TV ......... tecla T ou botao TV: tela cheia com blocos grandes, para
+                    deixar num monitor/TV da TI. Esc sai.
+  Busca rapida .... Ctrl+K ou /: procura filial, dispositivo ou IP
+  Atalhos ......... G visao geral, M mapa, R relatorio, S silenciar, ? ajuda
+  A aba do navegador mostra "(N SEM PING)" e o icone ganha um numero vermelho.
+
+A disponibilidade da FILIAL (calendario, relatorio, meta) e a do ROTEADOR
+PRINCIPAL. Os outros dispositivos tem o proprio historico e graficos.
+
+ALARME SONORO
+-------------
+O som toca NO NAVEGADOR de quem esta com o painel aberto, nao no servidor.
+  1. Deixar o painel aberto num PC (pode ficar em outra aba/minimizado).
+  2. Clicar uma vez em "Ativar alarme sonoro" (o navegador so libera som
+     depois de um clique). Volume do Windows ligado.
+  3. Quando um dispositivo com 🔔 fica 3 rodadas sem responder (~1,5 min),
+     toca uma sirene e aparece a faixa vermelha "SEM PING".
+  4. "Silenciar" para a sirene daquela queda. Se outro cair, toca de novo.
+     Quando volta, toca um aviso curto.
+  - Se o roteador principal cair, os outros dispositivos da filial nao tocam
+    separado: a faixa diz "mais N dispositivos da filial sem resposta".
+  - Se o proprio monitor (servidor/programa) parar, o painel toca a sirene
+    com "O MONITOR NAO RESPONDE" depois de ~30 s.
+  - O 🔔 vem ligado so no roteador principal. Para outro dispositivo:
+    Cadastro > filial > Editar > "Tocar alarme quando cair".
+  - Depois de recarregar a pagina, o alarme volta sozinho no primeiro clique
+    em qualquer lugar do painel.
+
+Status
+  OK         respondeu na ultima rodada (mesmo com alguma perda)
+  FALHANDO   1 ou 2 rodadas sem resposta (ainda nao tocou)
+  FORA       3 rodadas sem resposta: alarme
+  PAUSADO    nao esta sendo pingado
+
+Cadastro em lote (Cadastro > filial > "Adicionar varios de uma vez")
+  Uma linha por dispositivo:  IP;tipo;nome   (nome opcional)
+      172.168.64.1;Roteador principal
+      172.168.64.10;Servidor;Protheus
+      172.168.64.20;Impressora;Expedicao
+  Tambem aceita colar do Excel (3 colunas). Linhas com erro sao listadas e
+  as outras entram.
+
+INSTALACAO NO SERVIDOR
+----------------------
+1. Instalar o Python 3.12 PARA TODOS OS USUARIOS (Windows Server 2012 R2 ou
+   mais novo). Baixar de python.org e rodar como administrador:
+       python-3.12.10-amd64.exe /quiet InstallAllUsers=1 PrependPath=1
+2. Copiar a pasta para C:\MonitorPing no servidor. Para levar o que ja foi
+   cadastrado no PC, levar tambem monitor.db (com o monitor do PC PARADO).
+   Nao levar a pasta backup_v2_*.
+3. Editar C:\MonitorPing\config.ini no Bloco de Notas:
+     [web]  endereco = 0.0.0.0    (abrir o painel de outras maquinas)
+            usuario / senha       (senha do painel; recomendado)
+4. Botao direito em instalar_servidor.bat > Executar como administrador:
+     - cria a tarefa agendada "Monitor de Filiais" (conta SYSTEM, inicia
+       com o Windows sem ninguem logado e religa o monitor a cada 5 min se
+       ele tiver parado);
+     - libera a porta 8765 no firewall (redes de dominio e privada);
+     - inicia o monitor e confere se respondeu.
+5. No PC que vai tocar o alarme: abrir http://NOMEDOSERVIDOR:8765 e clicar
+   em "Ativar alarme sonoro".
+6. Prova final: reiniciar o servidor uma vez e conferir que o painel voltou.
+
+Mudou o config.ini: Cadastro > Encerrar monitor; a tarefa religa em ate
+5 minutos com o config novo. Desinstalar: desinstalar_servidor.bat como
+administrador (nao apaga o historico).
+
+TESTE NO PC
+-----------
+iniciar.bat abre o monitor e o painel em http://localhost:8765 (o PC precisa
+alcancar as filiais pela rede/VPN). Parar: Cadastro > Encerrar monitor, ou
+parar.bat.
+
+Arquivos
+--------
+  monitor_ping.py ...... o programa (so biblioteca padrao do Python)
+  painel.html .......... as telas do painel
+  config.ini ........... configuracao
+  monitor.db ........... historico (SQLite)
+  monitor.log .......... quedas, retornos e erros
+  backup_v2_20261106 ... copia da v2 e do banco antes da migracao (06/11)
+
+Espaco em disco (estimativa, medido 122 bytes por ping)
+  O detalhe de cada ping fica 30 dias (dias_historico no config.ini); o
+  resumo por dia (calendario/relatorio) fica para sempre.
+     16 dispositivos ....... ~0,2 GB      80 dispositivos ... ~0,9 GB
+    160 dispositivos ....... ~1,7 GB
+
+Como os numeros sao calculados
+------------------------------
+- Disponibilidade = rodadas com pelo menos 1 resposta / rodadas medidas.
+  So conta o tempo em que o monitor estava rodando.
+- Tempo indisponivel = rodadas sem resposta x intervalo (estimativa).
+- Perda = pings sem resposta / pings enviados. Jitter = media da diferenca
+  entre pings seguidos da mesma rodada.
+
+Limitacoes
+----------
+- O alarme so toca com o painel aberto e o alarme ativado em algum PC, com
+  som ligado. Navegador minimizado por muito tempo pode atrasar o alarme em
+  ate ~1 minuto (economia de energia do navegador).
+- Se a rede do proprio servidor cair, todas as filiais aparecem FORA.
+- Equipamento que bloqueia ping aparece sempre FORA.
+- Senha do painel e simples (HTTP sem criptografia): so para a rede interna.
+- Nao testado ainda: instalacao como tarefa agendada no servidor (precisa
+  administrador) e o volume real da sirene.

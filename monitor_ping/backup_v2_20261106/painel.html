@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Monitor de Filiais</title>
+<style>
+:root{--pri:#00558C;--pri2:#0a6aa8;--pri-claro:#e6f0f7;--sec:#E31E24;--sec-claro:#fde8e9;--bg:#f3f5f8;--card:#fff;--tx:#1d2330;--mut:#667085;--bd:#e2e6eb;--amb:#b45309;--amb-claro:#fef3c7;--cinza:#e5e7eb}
+*{box-sizing:border-box}html,body{margin:0}body{font:14px/1.45 "Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+a{color:var(--pri)}
+header{background:var(--pri);color:#fff;display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;padding:0 20px}
+header h1{font-size:17px;margin:0;padding:13px 0;font-weight:600;letter-spacing:.2px}
+header h1 small{font-weight:400;opacity:.7;font-size:11px;margin-left:4px}
+nav{display:flex;gap:2px;flex-wrap:wrap}nav a{color:#fff;text-decoration:none;padding:13px 12px;opacity:.82;border-bottom:3px solid transparent}
+nav a:hover{opacity:1}nav a.at{opacity:1;border-bottom-color:var(--sec);font-weight:600}
+header .dir{margin-left:auto;font-size:12px;opacity:.85}
+#alerta{display:none;background:var(--sec);color:#fff;padding:9px 20px;font-weight:600}
+#alerta a{color:#fff}
+main{padding:18px 20px 40px;max-width:1400px;margin:auto}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:14px 16px;margin-bottom:16px}
+.card h2{font-size:15px;margin:0 0 12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.card h2 .dir{margin-left:auto;font-weight:400}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px}
+.kpi{background:var(--card);border:1px solid var(--bd);border-left:4px solid var(--pri);border-radius:10px;padding:10px 14px}
+.kpi.ruim{border-left-color:var(--sec)}.kpi b{display:block;font-size:22px;font-variant-numeric:tabular-nums}.kpi span{color:var(--mut);font-size:12px}
+.tw{overflow-x:auto}table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--bd);white-space:nowrap}
+th{font-size:12px;color:var(--mut);font-weight:600;background:#fafbfc}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+tr.clic{cursor:pointer}tr.clic:hover td{background:var(--pri-claro)}
+.st{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:600}
+.st.OK{background:var(--pri-claro);color:var(--pri)}.st.FORA{background:var(--sec);color:#fff}
+.st.FALHANDO{background:var(--amb-claro);color:var(--amb)}.st.NOVO,.st.PAUSADO{background:var(--cinza);color:var(--mut)}
+.abaixo{color:var(--sec);font-weight:600}.mut{color:var(--mut)}.peq{font-size:12px}
+button,input,select,textarea{font:inherit;padding:7px 11px;border:1px solid var(--bd);border-radius:7px;background:#fff;color:var(--tx)}
+button{cursor:pointer}button:hover{border-color:var(--pri)}button.p{background:var(--pri);color:#fff;border-color:var(--pri)}
+button.p:hover{background:var(--pri2)}button.v{color:var(--sec)}button.v:hover{border-color:var(--sec)}button.l{padding:3px 9px;font-size:12px}
+.seg{display:inline-flex;border:1px solid var(--bd);border-radius:7px;overflow:hidden}.seg button{border:0;border-radius:0;padding:5px 12px}
+.seg button.at{background:var(--pri);color:#fff}
+/* calendario geral */
+.heat td{padding:0;border:0}.heat td.nm{padding:3px 10px 3px 0;font-size:13px;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.heat th{background:none;padding:2px 0;text-align:center;font-weight:400;font-size:11px;border:0}
+.heat .c{width:24px;height:22px;border-radius:4px;margin:1px;font-size:10px;display:flex;align-items:center;justify-content:center;cursor:default}
+.heat th.hj{color:var(--pri);font-weight:700}
+.leg{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--mut);align-items:center;margin-top:10px}
+.leg i{display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:-3px;margin-right:4px}
+/* calendario mensal da filial */
+.mes{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;max-width:640px}
+.mes .dsem{font-size:11px;color:var(--mut);text-align:center}
+.mes .d{border-radius:7px;min-height:58px;padding:5px 7px;font-size:11px;display:flex;flex-direction:column;justify-content:space-between}
+.mes .d b{font-size:15px;font-variant-numeric:tabular-nums}.mes .d.vazio{background:none}
+.info{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px 18px}.info div span{display:block;color:var(--mut);font-size:12px}
+.graf{position:relative;width:100%}.graf svg{display:block;width:100%}
+.dica{position:absolute;pointer-events:none;background:#1d2330;color:#fff;font-size:12px;padding:6px 9px;border-radius:6px;white-space:nowrap;display:none;z-index:5}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:16px}
+form.cad{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+form.cad label{font-size:12px;color:var(--mut);display:flex;flex-direction:column;gap:3px}
+.var-melhor{color:var(--pri);font-weight:600}.var-pior{color:var(--sec);font-weight:600}
+.msg{color:var(--sec);font-weight:600}
+@media (max-width:640px){main{padding:12px}header{padding:0 12px}nav a{padding:10px 8px}}
+</style></head><body>
+<header><h1>Monitor de Filiais<small id="ver"></small></h1>
+<nav><a href="#/" data-r="geral">Visao geral</a><a href="#/relatorio" data-r="relatorio">Relatorio mensal</a><a href="#/cadastro" data-r="cadastro">Cadastro</a></nav>
+<div class="dir" id="rod"></div></header>
+<div id="alerta"></div>
+<main id="app"></main>
+<script>
+"use strict";
+const $=s=>document.querySelector(s);
+const app=$('#app');
+let META=97, timer=null, estado={mes:null,horas:24};
+const DIAS_SEM=['Seg','Ter','Qua','Qui','Sex','Sab','Dom'];
+
+function el(tag,attrs,...filhos){const e=document.createElement(tag);for(const[k,v]of Object.entries(attrs||{})){if(v==null)continue;if(k=='class')e.className=v;else if(k=='text')e.textContent=v;else if(k=='style')e.style.cssText=v;else if(k.startsWith('on'))e[k]=v;else e.setAttribute(k,v)}for(const f of filhos){if(f==null)continue;e.append(f instanceof Node?f:document.createTextNode(String(f)))}return e}
+const fmt=(v,c=1)=>v==null||isNaN(v)?'':Number(v).toFixed(c).replace('.',',');
+const pct=(v,c=2)=>v==null?'':fmt(v,c)+'%';
+const dh=s=>s?s.slice(8,10)+'/'+s.slice(5,7)+' '+s.slice(11,16):'';
+const dd=s=>s?s.slice(8,10)+'/'+s.slice(5,7)+'/'+s.slice(0,4):'';
+const nomeMes=m=>{const[a,b]=m.split('-');const s=new Date(+a,+b-1,1).toLocaleDateString('pt-BR',{month:'long',year:'numeric'});return s[0].toUpperCase()+s.slice(1)};
+const somaMes=(m,n)=>{const[a,b]=m.split('-').map(Number);const d=new Date(a,b-1+n,1);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')};
+const mesHoje=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')};
+function badge(st,extra){return el('span',{class:'st '+st,text:st+(extra||'')})}
+function celDisp(v){return el('td',{class:'n'+(v!=null&&v<META?' abaixo':''),text:pct(v)})}
+
+async function api(m,u,b){const r=await fetch(u,{method:m,headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.erro||('erro '+r.status));return j}
+
+// cor do calendario: azul >= meta (mais escuro = mais perto de 100%), vermelho abaixo da meta
+function mix(a,b,t){const p=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));const x=p(a),y=p(b);return'#'+x.map((v,i)=>Math.round(v+(y[i]-v)*t).toString(16).padStart(2,'0')).join('')}
+function corDisp(d){
+  if(d==null)return{bg:'var(--cinza)',tx:'var(--mut)'};
+  if(d>=META){const t=Math.min(1,Math.max(0,(d-META)/(100-META||1)));return{bg:mix('#9cc3de','#00558C',t),tx:t>.45?'#fff':'#0b2f4a'}}
+  const t=Math.min(1,(META-d)/10);return{bg:mix('#f7b5b7','#E31E24',t),tx:t>.35?'#fff':'#5c0b0e'};
+}
+function legenda(){return el('div',{class:'leg'},el('span',{},el('i',{style:'background:#00558C'}),'100%'),el('span',{},el('i',{style:'background:#9cc3de'}),'na meta ('+fmt(META,1).replace(',0','')+'%)'),el('span',{},el('i',{style:'background:#f7b5b7'}),'pouco abaixo'),el('span',{},el('i',{style:'background:#E31E24'}),'10 p.p. ou mais abaixo'),el('span',{},el('i',{style:'background:var(--cinza)'}),'sem medicao'))}
+
+// ------------------------------------------------------------ grafico SVG
+function grafico(cont,o){
+  const W=Math.max(320,cont.clientWidth||700),H=o.altura||210,pl=46,pr=14,pt=12,pb=26,n=o.labels.length;
+  const todos=o.series.flatMap(s=>s.vals).filter(v=>v!=null);
+  let ymin=o.ymin??0,ymax=o.ymax??(todos.length?Math.max(...todos):1);
+  if(o.ymax==null){ymax=ymax<=0?1:ymax*1.15}
+  if(ymax<=ymin)ymax=ymin+1;
+  const iw=W-pl-pr,ih=H-pt-pb,step=n?iw/n:iw;
+  const X=i=>pl+(i+.5)*step,Y=v=>pt+ih-(v-ymin)/(ymax-ymin)*ih;
+  let s=`<svg viewBox="0 0 ${W} ${H}" height="${H}" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI,sans-serif" font-size="11">`;
+  for(let k=0;k<=4;k++){const v=ymin+(ymax-ymin)*k/4,y=Y(v);s+=`<line x1="${pl}" x2="${W-pr}" y1="${y}" y2="${y}" stroke="#e5e7eb"/><text x="${pl-6}" y="${y+4}" text-anchor="end" fill="#667085">${fmt(v,(ymax-ymin)<5?1:0)}</text>`}
+  if(o.ref!=null&&o.ref>=ymin&&o.ref<=ymax){const y=Y(o.ref);s+=`<line x1="${pl}" x2="${W-pr}" y1="${y}" y2="${y}" stroke="#E31E24" stroke-dasharray="5 4"/><text x="${pl+4}" y="${y-4}" fill="#E31E24" font-weight="600" paint-order="stroke" stroke="#fff" stroke-width="3">meta ${fmt(o.ref,1).replace(',0','')}%</text>`}
+  for(const se of o.series){
+    if(se.tipo=='barra'){const bw=Math.max(1,step*.72);se.vals.forEach((v,i)=>{if(v==null)return;const y=Y(Math.max(v,ymin));s+=`<rect x="${X(i)-bw/2}" y="${y}" width="${bw}" height="${Math.max(0,pt+ih-y)}" rx="${bw>6?2:0}" fill="${se.corFn?se.corFn(v):se.cor}"/>`})}
+    else{let d='',pen=false;se.vals.forEach((v,i)=>{if(v==null){pen=false;return}d+=(pen?'L':'M')+X(i).toFixed(1)+' '+Y(v).toFixed(1);pen=true});
+      s+=`<path d="${d}" fill="none" stroke="${se.cor}" stroke-width="${se.larg||2}" stroke-linejoin="round"${se.tracej?' stroke-dasharray="4 3"':''}/>`;
+      if(n<=40)se.vals.forEach((v,i)=>{if(v!=null)s+=`<circle cx="${X(i)}" cy="${Y(v)}" r="2.5" fill="${se.cor}"/>`})}
+  }
+  const nl=Math.min(n,Math.max(2,Math.floor(iw/90)));
+  for(let k=0;k<nl;k++){const i=Math.round(k*(n-1)/Math.max(1,nl-1));const an=nl>1&&k==0?'start':nl>1&&k==nl-1?'end':'middle';s+=`<text x="${an=='start'?Math.max(pl,X(i)-step/2):an=='end'?Math.min(W-pr,X(i)+step/2):X(i)}" y="${H-7}" text-anchor="${an}" fill="#667085">${o.fmtX(o.labels[i])}</text>`}
+  s+=`<line id="cur" x1="0" x2="0" y1="${pt}" y2="${pt+ih}" stroke="#00558C" stroke-opacity=".35" visibility="hidden"/>`;
+  s+=`<rect x="${pl}" y="${pt}" width="${iw}" height="${ih}" fill="transparent"/></svg>`;
+  cont.innerHTML='';const box=el('div',{class:'graf'});box.innerHTML=s;const dica=el('div',{class:'dica'});box.append(dica);cont.append(box);
+  if(!n){box.append(el('div',{class:'mut',style:'position:absolute;top:45%;width:100%;text-align:center',text:'Sem dados no periodo.'}));return}
+  const svg=box.querySelector('svg'),cur=svg.querySelector('#cur');
+  svg.addEventListener('mousemove',ev=>{const r=svg.getBoundingClientRect(),x=(ev.clientX-r.left)*W/r.width;const i=Math.floor((x-pl)/step);if(i<0||i>=n){dica.style.display='none';cur.setAttribute('visibility','hidden');return}
+    cur.setAttribute('x1',X(i));cur.setAttribute('x2',X(i));cur.setAttribute('visibility','visible');
+    dica.replaceChildren(el('div',{style:'font-weight:600;margin-bottom:2px',text:o.fmtDica?o.fmtDica(o.labels[i]):o.labels[i]}),...o.series.map(se=>el('div',{},el('span',{style:`color:${se.corDica||se.cor}`,text:'● '}),se.nome+': '+(se.vals[i]==null?'-':fmt(se.vals[i],se.casas??1)+(se.un||'')))));
+    dica.style.display='block';const px=(X(i)/W)*r.width;dica.style.left=Math.min(px+12,r.width-dica.offsetWidth-4)+'px';dica.style.top='4px'});
+  svg.addEventListener('mouseleave',()=>{dica.style.display='none';cur.setAttribute('visibility','hidden')});
+}
+
+// ------------------------------------------------------------ cabecalho comum
+function cabecalho(d){
+  $('#ver').textContent=' v'+d.versao;
+  $('#rod').textContent='Ping a cada '+d.intervalo+' s · ultima rodada '+dh(d.ultima_rodada);
+  const fora=d.filiais.filter(f=>f.ativo&&f.status=='FORA');
+  const a=$('#alerta');
+  if(fora.length){a.style.display='block';a.replaceChildren(fora.length==1?'1 filial FORA: ':fora.length+' filiais FORA: ');fora.forEach((f,i)=>{if(i)a.append(', ');a.append(el('a',{href:'#/filial/'+f.id,text:f.nome||f.endereco}),' (desde '+dh(f.fora_desde)+')')})}
+  else a.style.display='none';
+  document.title=(fora.length?'('+fora.length+' FORA) ':'')+'Monitor de Filiais';
+}
+
+// ------------------------------------------------------------ visao geral
+async function telaGeral(){
+  const mes=estado.mes||mesHoje();
+  const d=await api('GET','/api/geral?mes='+mes);META=d.meta;cabecalho(d);
+  const at=d.filiais.filter(f=>f.ativo);
+  const fora=at.filter(f=>f.status=='FORA').length,falh=at.filter(f=>f.status=='FALHANDO').length;
+  const abaixo=at.filter(f=>f.disp_mes!=null&&f.disp_mes<META).length;
+  const media30=(()=>{const v=at.map(f=>f.disp_d30).filter(v=>v!=null);return v.length?v.reduce((a,b)=>a+b,0)/v.length:null})();
+  const k=(v,t,ruim)=>el('div',{class:'kpi'+(ruim?' ruim':'')},el('b',{text:v}),el('span',{text:t}));
+  const kp=el('div',{class:'kpis'},k(at.length,'filiais monitoradas'),k(at.length-fora-falh,'respondendo'),k(falh,'falhando (ainda nao alertou)',falh>0),k(fora,'FORA',fora>0),k(media30==null?'-':pct(media30),'disponibilidade media 30 dias',media30!=null&&media30<META),k(abaixo,'abaixo da meta no mes',abaixo>0));
+  // tabela
+  const tb=el('tbody');
+  for(const f of d.filiais){
+    const tr=el('tr',{class:'clic',onclick:()=>location.hash='#/filial/'+f.id});
+    tr.append(el('td',{},badge(f.status,f.status=='FALHANDO'?' '+f.falhas+'/'+d.falhas_para_alerta:'')),el('td',{},el('b',{text:f.nome})),el('td',{class:'mut',text:f.endereco}),el('td',{text:f.operadora}),
+      el('td',{class:'n',text:f.status=='OK'?fmt(f.ultimo_ms,0):''}),el('td',{class:'n'+(f.perda>0?' abaixo':''),text:f.status=='OK'&&f.perda!=null?fmt(f.perda,0)+'%':''}),el('td',{class:'n',text:f.status=='OK'?fmt(f.jitter,1):''}),
+      celDisp(f.disp_hoje),celDisp(f.disp_d7),celDisp(f.disp_d30),el('td',{class:'n',text:f.quedas_30||''}),el('td',{text:dh(f.fora_desde)}));
+    tb.append(tr)}
+  if(!d.filiais.length)tb.append(el('tr',{},el('td',{colspan:12,class:'mut'},'Nenhuma filial cadastrada. ',el('a',{href:'#/cadastro',text:'Cadastrar'}))));
+  const tab=el('div',{class:'card'},el('h2',{},'Filiais',el('span',{class:'dir mut peq',text:'clique na filial para ver os graficos'})),el('div',{class:'tw'},el('table',{},
+    el('thead',{},el('tr',{},...['Status','Filial','Endereco','Operadora'].map(t=>el('th',{text:t})),...['Lat. ms','Perda','Jitter ms','Hoje','7 dias','30 dias','Quedas 30d'].map(t=>el('th',{class:'n',text:t})),el('th',{text:'Fora desde'}))),tb)));
+  // calendario geral
+  const nd=d.dias_mes,th=el('tr',{},el('th',{}));
+  for(let i=1;i<=nd;i++){const dia=mes+'-'+String(i).padStart(2,'0');th.append(el('th',{class:dia==d.hoje?'hj':null,text:i}))}
+  const hb=el('tbody');
+  for(const f of d.filiais){const tr=el('tr',{},el('td',{class:'nm'},el('a',{href:'#/filial/'+f.id,text:f.nome||f.endereco})));
+    for(let i=1;i<=nd;i++){const dia=mes+'-'+String(i).padStart(2,'0');const c=f.calendario[dia];const v=c?c.d:null;const cor=corDisp(v);
+      tr.append(el('td',{},el('div',{class:'c',style:`background:${cor.bg};color:${cor.tx}`,title:dd(dia)+': '+(v==null?'sem medicao':pct(v)+(c.q?' · '+c.q+' queda(s)':'')),text:c&&c.q?c.q:''})))}
+    hb.append(tr)}
+  const nav=el('span',{class:'dir'},el('button',{class:'l',onclick:()=>{estado.mes=somaMes(mes,-1);telaGeral()},text:'◀'}),' ',el('button',{class:'l',onclick:()=>{estado.mes=null;telaGeral()},text:'mes atual'}),' ',el('button',{class:'l',onclick:()=>{estado.mes=somaMes(mes,1);telaGeral()},text:'▶'}));
+  const cal=el('div',{class:'card'},el('h2',{},'Calendario de disponibilidade - '+nomeMes(mes),nav),el('div',{class:'tw'},el('table',{class:'heat'},el('thead',{},th),hb)),legenda(),el('div',{class:'leg',text:'O numero dentro do dia e a quantidade de quedas. Passe o mouse para ver a %.'}));
+  // eventos
+  const eb=el('tbody');
+  for(const e of d.eventos)eb.append(el('tr',{},el('td',{text:dh(e.ts)}),el('td',{},el('span',{class:'st '+(e.tipo=='CAIU'?'FORA':'OK'),text:e.tipo})),el('td',{},el('a',{href:'#/filial/'+e.host_id,text:e.nome||e.endereco})),el('td',{text:e.duracao}),el('td',{class:'mut peq',text:e.detalhe})));
+  if(!d.eventos.length)eb.append(el('tr',{},el('td',{colspan:5,class:'mut',text:'Nenhuma queda registrada.'})));
+  const ev=el('div',{class:'card'},el('h2',{text:'Ultimas quedas e retornos'}),el('div',{class:'tw'},el('table',{},el('thead',{},el('tr',{},...['Data/hora','Evento','Filial','Tempo fora','Aviso'].map(t=>el('th',{text:t})))),eb)));
+  app.replaceChildren(kp,tab,cal,ev);
+}
+
+// ------------------------------------------------------------ filial
+async function telaFilial(id){
+  const mes=estado.mes||mesHoje(),h=estado.horas;
+  const [d,g]=await Promise.all([api('GET',`/api/filial/${id}?horas=${h}&mes=${mes}`),api('GET','/api/geral?mes='+mesHoje())]);
+  META=d.meta;cabecalho(g);const f=d.filial;
+  const info=el('div',{class:'info'},...[['Endereco',f.endereco],['Operadora',f.operadora],['Circuito',f.circuito],['Velocidade',f.velocidade],['Contato suporte',f.contato],['Observacao',f.obs],['Ultimo ping',dh(f.ultimo_ping)],['Cadastrada em',dd(f.criado_em)]].map(([a,b])=>el('div',{},el('span',{text:a}),b||'-')));
+  const topo=el('div',{class:'card'},el('h2',{},el('a',{href:'#/',text:'◀',style:'text-decoration:none'}),f.nome,badge(f.status),f.fora_desde?el('span',{class:'abaixo peq',text:'fora desde '+dh(f.fora_desde)}):null,
+    el('span',{class:'dir'},el('button',{class:'l',onclick:()=>{location.hash='#/cadastro/'+f.id},text:'Editar'}))),info);
+  const seg=el('div',{class:'seg'},...[[24,'24 horas'],[168,'7 dias'],[720,'30 dias']].map(([v,t])=>el('button',{class:v==h?'at':null,onclick:()=>{estado.horas=v;telaFilial(id)},text:t})));
+  const p=d.periodo,k=(v,t,ruim)=>el('div',{class:'kpi'+(ruim?' ruim':'')},el('b',{text:v||'-'}),el('span',{text:t}));
+  const kp=el('div',{class:'kpis'},k(pct(p.disp),'disponibilidade no periodo',p.disp!=null&&p.disp<META),k(fmt(p.ms,1)&&fmt(p.ms,1)+' ms','latencia media'),k(fmt(p.ms_max,0)&&fmt(p.ms_max,0)+' ms','latencia maxima'),k(p.perda==null?'':fmt(p.perda,2)+'%','perda de pacotes media',p.perda>1),k(fmt(p.jitter,1)&&fmt(p.jitter,1)+' ms','jitter medio'),k(pct(d.disp_mes),'disponibilidade em '+nomeMes(mes).split(' ')[0].toLowerCase(),d.disp_mes!=null&&d.disp_mes<META));
+  const g1=el('div'),g2=el('div'),g3=el('div'),g4=el('div');
+  const balde=d.balde>=3600?(d.balde/3600)+' h':(d.balde/60)+' min';
+  const graficos=el('div',{class:'card'},el('h2',{},'Graficos',el('span',{class:'mut peq',text:'(media a cada '+balde+')'}),el('span',{class:'dir'},seg)),el('div',{class:'grid2'},
+    el('div',{},el('div',{class:'peq',style:'font-weight:600;margin-bottom:4px',text:'Latencia (ms)'}),g1),
+    el('div',{},el('div',{class:'peq',style:'font-weight:600;margin-bottom:4px',text:'Perda de pacotes (%)'}),g2),
+    el('div',{},el('div',{class:'peq',style:'font-weight:600;margin-bottom:4px',text:'Jitter - variacao da latencia (ms)'}),g3),
+    el('div',{},el('div',{class:'peq',style:'font-weight:600;margin-bottom:4px',text:'Disponibilidade por dia - ultimos 30 dias'}),g4)));
+  // calendario do mes
+  const ini=new Date(+mes.slice(0,4),+mes.slice(5,7)-1,1),off=(ini.getDay()+6)%7;
+  const pd={};d.dias.forEach(x=>pd[x.dia]=x);
+  const grade=el('div',{class:'mes'},...DIAS_SEM.map(s=>el('div',{class:'dsem',text:s})));
+  for(let i=0;i<off;i++)grade.append(el('div',{class:'d vazio'}));
+  for(let i=1;i<=d.dias_mes;i++){const dia=mes+'-'+String(i).padStart(2,'0'),x=pd[dia],c=corDisp(x?x.disp:null);
+    grade.append(el('div',{class:'d',style:`background:${c.bg};color:${c.tx};${dia==d.hoje?'outline:2px solid #1d2330;outline-offset:1px':''}`,title:x?`${dd(dia)}: ${pct(x.disp)} · ${x.quedas} queda(s) · fora ${x.fora||'0'} · lat. ${fmt(x.ms_media)} ms · perda ${fmt(x.perda_media,2)}%`:dd(dia)+': sem medicao'},el('b',{text:i}),el('span',{text:x?pct(x.disp,x.disp==100?0:2):''})))}
+  const navm=el('span',{class:'dir'},el('button',{class:'l',onclick:()=>{estado.mes=somaMes(mes,-1);telaFilial(id)},text:'◀'}),' ',el('button',{class:'l',onclick:()=>{estado.mes=null;telaFilial(id)},text:'mes atual'}),' ',el('button',{class:'l',onclick:()=>{estado.mes=somaMes(mes,1);telaFilial(id)},text:'▶'}));
+  const cal=el('div',{class:'card'},el('h2',{},'Calendario - '+nomeMes(mes),el('span',{class:'mut peq',text:d.disp_mes!=null?'mes: '+pct(d.disp_mes):''}),navm),grade,legenda());
+  const eb=el('tbody');
+  for(const e of d.eventos)eb.append(el('tr',{},el('td',{text:dh(e.ts)}),el('td',{},el('span',{class:'st '+(e.tipo=='CAIU'?'FORA':'OK'),text:e.tipo})),el('td',{text:e.duracao}),el('td',{class:'mut peq',text:e.detalhe})));
+  if(!d.eventos.length)eb.append(el('tr',{},el('td',{colspan:4,class:'mut',text:'Nenhuma queda nos ultimos 90 dias.'})));
+  const ev=el('div',{class:'card'},el('h2',{text:'Quedas e retornos (90 dias)'}),el('div',{class:'tw'},el('table',{},el('thead',{},el('tr',{},...['Data/hora','Evento','Tempo fora','Aviso'].map(t=>el('th',{text:t})))),eb)));
+  app.replaceChildren(topo,kp,graficos,cal,ev);
+  const L=d.serie.map(x=>x.t),fx=h<=24?(t=>t.slice(11,16)):(t=>t.slice(8,10)+'/'+t.slice(5,7)+(h<=168?' '+t.slice(11,13)+'h':'')),fd=t=>dh(t);
+  grafico(g1,{labels:L,fmtX:fx,fmtDica:fd,series:[{nome:'Media',cor:'#00558C',vals:d.serie.map(x=>x.ms),un:' ms'},{nome:'Maxima',cor:'#9cc3de',vals:d.serie.map(x=>x.ms_max),un:' ms',larg:1.5,tracej:true}]});
+  grafico(g2,{labels:L,fmtX:fx,fmtDica:fd,ymax:Math.max(10,...d.serie.map(x=>x.perda||0)),series:[{nome:'Perda',tipo:'barra',cor:'#E31E24',vals:d.serie.map(x=>x.perda),un:'%',casas:1}]});
+  grafico(g3,{labels:L,fmtX:fx,fmtDica:fd,series:[{nome:'Jitter',cor:'#0a6aa8',vals:d.serie.map(x=>x.jitter),un:' ms'}]});
+  const L4=[],V4=[];{const hoje=new Date();for(let i=29;i>=0;i--){const x=new Date(hoje.getFullYear(),hoje.getMonth(),hoje.getDate()-i);L4.push(x.getFullYear()+'-'+String(x.getMonth()+1).padStart(2,'0')+'-'+String(x.getDate()).padStart(2,'0'))}
+    const m30={};d.dias30.forEach(x=>m30[x.dia]=x.disp);L4.forEach(x=>V4.push(m30[x]??null))}
+  const mn=Math.min(META-3,...V4.filter(v=>v!=null));
+  grafico(g4,{labels:L4,fmtX:t=>t.slice(8,10)+'/'+t.slice(5,7),fmtDica:dd,ymin:Math.max(0,Math.floor((mn-5)/5)*5),ymax:100,ref:META,series:[{nome:'Disponibilidade',tipo:'barra',cor:'#00558C',corFn:v=>corDisp(v).bg,corDica:'#00558C',vals:V4,un:'%',casas:2}]});
+}
+
+// ------------------------------------------------------------ relatorio
+async function telaRelatorio(){
+  const mes=estado.mes||mesHoje();
+  const [d,g]=await Promise.all([api('GET','/api/relatorio?mes='+mes),api('GET','/api/geral?mes='+mesHoje())]);META=d.meta;cabecalho(g);
+  const inp=el('input',{type:'month',value:mes,onchange:e=>{estado.mes=e.target.value||null;telaRelatorio()}});
+  const varTd=(v,c,inv)=>{if(v==null)return el('td',{class:'n mut',text:'-'});const melhor=inv?v<0:v>0;return el('td',{class:'n '+(v==0?'':melhor?'var-melhor':'var-pior'),text:(v>0?'▲ +':v<0?'▼ ':'')+fmt(v,c)})};
+  const tb=el('tbody');
+  for(const f of d.filiais){const dl=f.ms!=null&&f.ms_ant!=null?f.ms-f.ms_ant:null;
+    tb.append(el('tr',{class:'clic',onclick:()=>location.hash='#/filial/'+f.id},el('td',{},el('b',{text:f.nome})),el('td',{text:f.operadora}),el('td',{class:'mut',text:f.circuito}),celDisp(f.disp),el('td',{class:'n mut',text:pct(f.disp_ant)}),varTd(f.var,2),
+      el('td',{},f.meta_ok==null?'':el('span',{class:'st '+(f.meta_ok?'OK':'FORA'),text:f.meta_ok?'atingida':'ABAIXO'})),el('td',{text:f.fora}),el('td',{class:'n',text:f.quedas}),el('td',{class:'n',text:fmt(f.ms)}),varTd(dl,1,true),el('td',{class:'n',text:f.perda==null?'':fmt(f.perda,2)+'%'}),el('td',{class:'n',text:fmt(f.jitter)})))}
+  if(!d.filiais.length)tb.append(el('tr',{},el('td',{colspan:13,class:'mut',text:'Nenhuma filial.'})));
+  const ob=el('tbody');
+  for(const o of d.operadoras)ob.append(el('tr',{},el('td',{},el('b',{text:o.operadora})),el('td',{class:'n',text:o.filiais}),celDisp(o.disp),el('td',{class:'n'+(o.abaixo?' abaixo':''),text:o.abaixo}),el('td',{class:'n',text:o.quedas}),el('td',{text:o.fora})));
+  if(!d.operadoras.length)ob.append(el('tr',{},el('td',{colspan:6,class:'mut',text:'Sem medicao no mes.'})));
+  app.replaceChildren(
+    el('div',{class:'card'},el('h2',{},'Relatorio mensal - '+nomeMes(mes),el('span',{class:'dir'},inp,' ',el('a',{href:'/relatorio.csv?mes='+mes},el('button',{class:'p',text:'Exportar CSV (Excel)'})))),
+      el('p',{class:'mut peq',style:'margin:0 0 10px',text:`Meta ${fmt(META,1).replace(',0','')}%. Variacao contra ${nomeMes(d.mes_ant).toLowerCase()} em pontos percentuais. Tempo indisponivel = rodadas sem resposta x intervalo do ping.`}),
+      el('div',{class:'tw'},el('table',{},el('thead',{},el('tr',{},...['Filial','Operadora','Circuito'].map(t=>el('th',{text:t})),el('th',{class:'n',text:'Disponib.'}),el('th',{class:'n',text:'Mes ant.'}),el('th',{class:'n',text:'Variacao'}),el('th',{text:'Meta'}),el('th',{text:'Tempo indisp.'}),el('th',{class:'n',text:'Quedas'}),el('th',{class:'n',text:'Lat. ms'}),el('th',{class:'n',text:'Var. lat.'}),el('th',{class:'n',text:'Perda'}),el('th',{class:'n',text:'Jitter ms'}))),tb))),
+    el('div',{class:'card'},el('h2',{text:'Por operadora'}),el('div',{class:'tw'},el('table',{},el('thead',{},el('tr',{},el('th',{text:'Operadora'}),el('th',{class:'n',text:'Filiais'}),el('th',{class:'n',text:'Disponib.'}),el('th',{class:'n',text:'Abaixo da meta'}),el('th',{class:'n',text:'Quedas'}),el('th',{text:'Tempo indisp.'}))),ob))));
+}
+
+// ------------------------------------------------------------ cadastro
+async function telaCadastro(editId){
+  const g=await api('GET','/api/geral?mes='+mesHoje());META=g.meta;cabecalho(g);
+  const ed=editId?g.filiais.find(f=>f.id==editId):null;
+  const campos=[['nome','Nome da filial *','ex. Filial Campinas'],['endereco','IP ou nome do roteador *','ex. 10.20.1.1'],['operadora','Operadora','ex. Vivo'],['circuito','Circuito / designacao',''],['velocidade','Velocidade','ex. 200 Mbps'],['contato','Contato do suporte','ex. 0800 ...'],['obs','Observacao','']];
+  const ops=[...new Set(g.filiais.map(f=>f.operadora).filter(Boolean))];
+  const dl=el('datalist',{id:'ops'},...ops.map(o=>el('option',{value:o})));
+  const inputs={};
+  const form=el('form',{class:'cad'},...campos.map(([k,t,ph])=>{inputs[k]=el('input',{name:k,placeholder:ph,value:ed?ed[k]||'':'',list:k=='operadora'?'ops':null,required:k=='nome'||k=='endereco'?'':null});return el('label',{},t,inputs[k])}));
+  const msg=el('span',{class:'msg'});
+  form.append(el('div',{style:'display:flex;gap:8px;align-items:end;flex-wrap:wrap'},el('button',{class:'p',text:ed?'Salvar alteracoes':'Adicionar filial'}),ed?el('button',{type:'button',onclick:()=>location.hash='#/cadastro',text:'Cancelar'}):null,msg),dl);
+  form.onsubmit=async ev=>{ev.preventDefault();msg.textContent='';const b={};for(const k in inputs)b[k]=inputs[k].value;
+    try{if(ed)await api('POST','/api/filiais/'+ed.id,b);else await api('POST','/api/filiais',b);location.hash='#/cadastro';setTimeout(()=>{if(location.hash=='#/cadastro')telaCadastro()},6000);telaCadastro()}catch(e){msg.textContent=e.message}};
+  const tb=el('tbody');
+  for(const f of g.filiais)tb.append(el('tr',{},el('td',{},badge(f.status)),el('td',{},el('b',{text:f.nome})),el('td',{text:f.endereco}),el('td',{text:f.operadora}),el('td',{text:f.circuito}),el('td',{text:f.velocidade}),el('td',{text:f.contato}),
+    el('td',{},el('button',{class:'l',onclick:()=>location.hash='#/cadastro/'+f.id,text:'Editar'}),' ',el('button',{class:'l',onclick:async()=>{await api('POST','/api/filiais/'+f.id+'/pausar');telaCadastro()},text:f.ativo?'Pausar':'Reativar'}),' ',
+      el('button',{class:'l v',onclick:async()=>{if(confirm('Remover '+(f.nome||f.endereco)+' e TODO o historico dela (graficos, calendario, relatorio)?')){await api('DELETE','/api/filiais/'+f.id);telaCadastro()}},text:'Remover'}))));
+  if(!g.filiais.length)tb.append(el('tr',{},el('td',{colspan:8,class:'mut',text:'Nenhuma filial cadastrada.'})));
+  const res=el('span',{class:'mut peq'});
+  const acao=async(btn,u,ok)=>{btn.disabled=true;try{const r=await api('POST',u);alert(r.ok?ok:'Nao enviado: '+r.detalhe)}catch(e){alert(e.message)}btn.disabled=false};
+  const bT=el('button',{text:'Testar e-mail'});bT.onclick=()=>acao(bT,'/api/teste-email','E-mail de teste enviado.');
+  const bR=el('button',{text:'Enviar resumo de ontem agora'});bR.onclick=()=>acao(bR,'/api/resumo','Resumo enviado.');
+  const bS=el('button',{class:'v',text:'Encerrar monitor'});bS.onclick=async()=>{if(confirm('Parar o monitor? Os pings e os alertas param ate ele ser iniciado de novo (no servidor: reiniciar a tarefa agendada).')){await api('POST','/api/encerrar');app.replaceChildren(el('div',{class:'card',text:'Monitor encerrado.'}))}};
+  app.replaceChildren(
+    el('div',{class:'card'},el('h2',{text:ed?'Editar '+ed.nome:'Cadastrar filial'}),form,ed?el('p',{class:'mut peq',text:'Trocar o endereco mantem o historico da filial.'}):null),
+    el('div',{class:'card'},el('h2',{text:'Filiais cadastradas ('+g.filiais.length+')'}),el('div',{class:'tw'},el('table',{},el('thead',{},el('tr',{},...['Status','Filial','Endereco','Operadora','Circuito','Velocidade','Contato',''].map(t=>el('th',{text:t})))),tb))),
+    el('div',{class:'card'},el('h2',{text:'Configuracao (config.ini)'}),
+      el('p',{style:'margin:0 0 10px'},`Ping a cada ${g.intervalo} s, ${g.pings_por_rodada} pings por rodada; alerta depois de ${g.falhas_para_alerta} rodadas seguidas sem resposta; meta ${fmt(g.meta,1).replace(',0','')}%. `,
+        'E-mail ',el('b',{text:g.email_ativo?'ATIVO':'DESATIVADO'}),'; resumo diario ',el('b',{text:g.resumo_ativo?'as '+g.resumo_hora:'desligado'}),'.',g.resumo_resultado?el('div',{class:'mut peq',text:'Ultimo resumo: '+g.resumo_resultado}):null),
+      el('div',{style:'display:flex;gap:8px;flex-wrap:wrap'},bT,bR,bS),res));
+}
+
+// ------------------------------------------------------------ rotas
+async function rota(){
+  clearInterval(timer);
+  const h=location.hash.replace(/^#\/?/,'').split('/');
+  document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('at',a.dataset.r==(h[0]||'geral')||(h[0]=='filial'&&a.dataset.r=='geral')));
+  let fn;
+  if(h[0]=='filial'&&h[1])fn=()=>telaFilial(h[1]);
+  else if(h[0]=='relatorio')fn=telaRelatorio;
+  else if(h[0]=='cadastro')fn=()=>telaCadastro(h[1]);
+  else fn=telaGeral;
+  const roda=async()=>{try{await fn()}catch(e){app.replaceChildren(el('div',{class:'card'},el('b',{class:'msg',text:'Monitor nao responde: '+e.message})))}};
+  await roda();
+  if(h[0]!='cadastro')timer=setInterval(()=>{if(!document.hidden&&!document.querySelector('.dica[style*="block"]'))roda()},20000);
+}
+let ultHash=location.hash;
+window.addEventListener('hashchange',()=>{const a=ultHash.split('/')[1],b=location.hash.split('/')[1];if(a!=b)estado.mes=null;ultHash=location.hash;rota()});
+let rz;window.addEventListener('resize',()=>{clearTimeout(rz);rz=setTimeout(()=>{if(location.hash.startsWith('#/filial'))rota()},300)});
+rota();
+</script></body></html>

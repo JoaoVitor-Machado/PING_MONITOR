@@ -1,0 +1,30 @@
+2026-11-05 17:23:00,088 INFO Monitor de Ping v1.0 iniciado. Painel: http://localhost:8765 (pasta C:\Claude_Code\monitor_ping)
+2026-11-05 17:23:00,089 INFO Monitor iniciado: intervalo 60s, alerta com 3 falhas seguidas
+2026-11-05 17:23:02,808 INFO Cadastrado: 127.0.0.1 (Teste loopback)
+2026-11-05 17:23:02,947 INFO Cadastrado: 192.0.2.1 (Teste IP morto)
+2026-11-05 17:23:30,667 INFO Removido: 192.0.2.1
+2026-11-05 17:23:30,674 INFO Removido: 127.0.0.1
+2026-11-05 17:23:30,684 INFO Encerrado pelo painel
+2026-11-05 17:23:31,197 INFO Monitor encerrado.
+2026-11-05 17:51:25,972 INFO Monitor de Filiais v2.0 iniciado. Painel: http://NOTE004010-TI:8765 (pasta C:\Claude_Code\monitor_ping)
+2026-11-05 17:51:25,973 INFO Monitor iniciado: intervalo 60s, 5 pings por rodada, alerta com 3 rodadas sem resposta
+2026-11-05 17:52:45,645 INFO Cadastrada: Barra velha (172.168.64.1)
+2026-11-05 17:52:49,800 INFO E-mail desativado no config.ini; nao enviado: [Monitor Filiais] Resumo 04/11/2026: todas dentro da meta
+2026-11-06 08:08:29,973 INFO E-mail desativado no config.ini; nao enviado: [Monitor Filiais] Resumo 05/11/2026: todas dentro da meta
+2026-11-06 10:46:31,929 INFO Monitor de Filiais v2.0 iniciado. Painel: http://NOTE004010-TI:8765 (pasta C:\Claude_Code\monitor_ping)
+2026-11-06 10:46:31,931 INFO Monitor iniciado: intervalo 60s, 5 pings por rodada, alerta com 3 rodadas sem resposta
+2026-11-06 10:46:31,934 INFO Resumo diario recalculado: 2 dia(s)
+2026-11-06 11:10:40,023 INFO Migracao v3: 1 host(s) antigo(s) viraram filial com roteador principal
+2026-11-06 11:10:40,025 INFO Monitor de Filiais v3.0 iniciado. Painel: http://NOTE004010-TI:8765 (pasta C:\Claude_Code\monitor_ping)
+2026-11-06 11:10:40,026 INFO Monitor iniciado: intervalo 30s, 5 pings por rodada, alarme com 3 rodadas sem resposta
+2026-11-06 11:10:40,028 INFO Resumo diario recalculado: 2 dia(s)
+2026-11-06 11:12:24,323 INFO Ja existe um monitor rodando na porta 8765; abrindo o painel.
+2026-11-06 11:16:57,857 INFO Filial cadastrada: Santa Maria
+2026-11-06 11:17:43,909 INFO Dispositivo cadastrado: PC Thiago (192.168.1.47)
+2026-11-06 11:20:51,021 WARNING CAIU: PC (192.168.1.47)
+2026-11-06 11:21:48,141 WARNING VOLTOU: PC (192.168.1.47) depois de 1m56s
+2026-11-06 11:23:53,031 WARNING CAIU: PC (192.168.1.47)
+2026-11-06 11:26:18,256 WARNING VOLTOU: PC (192.168.1.47) depois de 3m25s
+2026-11-06 11:49:43,683 INFO Ja existe um monitor rodando na porta 8765; abrindo o painel.
+2026-11-06 13:09:43,191 INFO Encerrado pelo painel
+2026-11-06 13:09:43,699 INFO Monitor encerrado.

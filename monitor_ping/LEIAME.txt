@@ -1,4 +1,4 @@
-MONITOR DE FILIAIS v3.1 (06/11/2026)
+MONITOR DE FILIAIS v3.4 (30/11/2026)
 ====================================
 
 O que faz
@@ -17,7 +17,10 @@ Painel: http://<servidor>:8765
                     calendario do mes; quedas e retornos
   Relatorio ....... filiais da pior para a melhor contra a meta de 97%,
                     variacao contra o mes anterior, por operadora, Excel (CSV)
-  Cadastro ........ filiais e dispositivos, um a um ou colando uma lista
+  Inventario ...... PCs enviados pelo agente de inventario (ver abaixo)
+  Saude dos PCs ... disco, memoria, processos e programas de cada PC
+  Cadastro ........ filiais e dispositivos, um a um ou colando uma lista;
+                    instalador do agente; gateways das filiais
   Mapa ............ mapa real (OpenStreetMap) com um pino por filial no
                     lugar dela e linhas saindo da matriz; pino vermelho
                     pulsando = sem link. Botao "Esquema" mostra o desenho
@@ -61,6 +64,162 @@ Status
   FORA       3 rodadas sem resposta: alarme
   PAUSADO    nao esta sendo pingado
 
+AGENTE DE INVENTARIO DOS PCs (v3.2)
+-----------------------------------
+Agente corporativo que cada computador roda sozinho e que manda para este
+painel: hostname, IP, mascara, gateway, MAC, DNS, usuario logado, dominio,
+Windows (versao, build, 32/64 bits), fabricante, modelo, numero de serie,
+processador, memoria e discos. Nao coleta senha, arquivo, historico de
+navegacao nem nada pessoal alem do usuario logado.
+
+Instalar num PC
+  1. Cadastro > "Agente de inventario (PCs)" > "Instalador do agente (.bat)".
+     O .bat ja vem com o endereco do servidor, a chave e o certificado.
+  2. No PC: botao direito no .bat > Executar como administrador. Uma vez so.
+     Por GPO/script de inicializacao: instalar_agente.bat /silencioso
+  3. Ele instala em C:\ProgramData\Supertex\AgenteInventario (so SYSTEM e
+     Administradores acessam), cria a tarefa agendada
+     "\Supertex\Agente de Inventario" (conta SYSTEM, sem janela, ao ligar e
+     a cada 5 min) e manda o primeiro inventario na hora.
+  Rodar o .bat de novo so atualiza; nao duplica.
+
+O que o agente faz sozinho
+  - A cada 5 min confere os dados; manda quando algo mudou (IP, gateway,
+    usuario, hardware...) e, mesmo sem mudanca, a cada 30 min (sinal de vida).
+  - Servidor fora do ar / PC fora da rede: tenta de novo na rodada seguinte.
+  - Comunicacao por HTTPS na porta 8766 com certificado proprio do servidor;
+    o agente so aceita esse certificado (gerado na primeira vez, na pasta do
+    monitor: agente_certificado.pem / agente_chave.pem) e manda uma chave
+    que so serve para enviar inventario.
+  - Log de erros: C:\ProgramData\Supertex\AgenteInventario\agente.log
+
+Filial do PC = gateway padrao do PC
+  - Se o gateway e o IP do roteador principal de uma filial, o PC entra nela.
+  - Outro gateway (firewall, outra VLAN): Cadastro > filial > "Gateways desta
+    filial" > Vincular gateway.
+  - Gateway desconhecido: aparece no topo do Cadastro em "Gateways sem
+    filial". Escolha a filial e clique Vincular: todos os PCs desse gateway
+    entram nela.
+
+O PC no painel: so registro
+  - Vira dispositivo "PC" da filial (etiqueta "🖥 agente"), pingado a cada
+    5 min ([inventario] intervalo_pcs_min), NUNCA toca alarme, nao gera
+    quedas/retornos e NAO entra na disponibilidade, no relatorio nem nos
+    contadores de rede. No cartao da filial aparece "🖥 respondendo/total".
+  - Mesmo PC, IP novo (DHCP): atualiza o mesmo cadastro. Se o IP antigo
+    passou para outro PC, o antigo fica "IP desatualizado" ate mandar o novo.
+  - Dispositivo ja cadastrado a mao com o mesmo IP: o agente assume esse
+    cadastro (mantem nome, tipo e alarme).
+  - Aba Inventario: busca, filtro por filial, "parados ha mais de 1 dia",
+    "gateway sem filial", Excel (CSV). Clique na linha para ver tudo.
+
+Desinstalar
+  - Pelo painel: Inventario > linha do PC > "Desinstalar agente". O agente
+    se remove na proxima vez que falar com o servidor (ate 30 min ou quando
+    o PC ligar). Instalar de novo depois nao e afetado pela ordem antiga.
+  - No PC: Cadastro > "Desinstalador (.bat)", rodar como administrador.
+  - O registro continua no painel ate "Remover registro".
+  - "Trocar chave": so se o .bat vazar. Os PCs ja instalados param de enviar
+    ate rodar o .bat novo em cada um.
+
+Configuracao (config.ini)
+  [inventario]
+  porta_agente = 8766         porta HTTPS dos agentes (0 = desligado)
+  endereco_agentes =          nome/IP que vai dentro do .bat. Vazio = o nome
+                              usado para abrir o painel. Se as filiais nao
+                              acharem o nome do servidor, colocar o IP
+                              (ex. 192.168.1.19) e baixar o .bat de novo.
+  intervalo_pcs_min = 5       ping dos PCs do agente
+
+Requisitos do PC: Windows 10/11 (PowerShell 5.1, que ja vem no Windows) e
+acesso a porta 8766 do servidor pela rede/VPN.
+
+SAUDE DOS PCs (v3.3, agente 1.1)
+--------------------------------
+O mesmo agente de inventario passou a mandar, a cada 15 minutos:
+  - cada unidade local (C:, D:...): total, usado, livre, % e se e SSD ou HD;
+  - memoria RAM: total, em uso, disponivel;
+  - os 15 programas que mais usam memoria agora (somados por nome: 30
+    processos do Chrome = 1 linha "Chrome, 30 processos, 3,5 GB");
+  - a lista de programas instalados (nome, versao, fabricante, data), so
+    quando ela muda. Atualizacoes do Windows (KB) e componentes do sistema
+    ficam de fora. Programas instalados so para um usuario entram tambem.
+Nao coleta titulo de janela, arquivo, nem quem esta usando cada processo.
+
+Aba "Saude dos PCs"
+  - Os que precisam de atencao primeiro. Filtros: disco quase cheio, disco
+    critico, RAM elevada, processo excessivo, sem dados; filial; busca.
+  - Clique no PC: unidades com barra, historico de uso de cada unidade
+    (30 dias a 3 anos) com estimativa "neste ritmo enche em N dias",
+    grafico de memoria (24 h, 7 ou 30 dias), processos, programas
+    instalados e historico de programas instalados/atualizados/removidos.
+  - "Procurar programa": em quais PCs esta instalado (ex. AnyDesk).
+  - Excel: saude de todos os PCs e programas de todos (ou de um PC).
+  - Visao geral: contador "PCs com disco quase cheio".
+  - Alertas so visuais (amarelo/vermelho). Nunca tocam a sirene.
+  - A primeira lista de programas de cada PC e a base: nao vira "instalado".
+
+Limites (config.ini, [inventario]; mudou: Cadastro > Encerrar monitor)
+  intervalo_metricas_min = 15   envio de disco/memoria (o agente aprende
+                                o valor novo no envio seguinte)
+  disco_atencao_pct = 80        disco acima disso: atencao
+  disco_critico_pct = 90        disco acima disso: critico
+  ram_atencao_pct = 90          media da RAM na ultima hora acima disso
+  processo_excessivo_gb = 2     processo acima de 2 GB...
+  processo_excessivo_pct = 30   ...ou acima de 30% da RAM do PC
+
+Historico guardado
+  Disco: 1 linha por unidade por dia (fim do dia e pico), para sempre.
+  Memoria: amostra de 15 min por dias_historico (30) dias; resumo por dia
+  para sempre. Programas: lista atual + todas as mudancas.
+  Medido (simulacao de 100 PCs, 1 ano de disco, 30 dias de amostras,
+  150 programas cada): 24,5 MB no banco; aba abre em 25 ms.
+
+Atualizar os PCs que ja tem o agente 1.0: baixar o instalador de novo
+(Cadastro > Agente de inventario) e rodar em cada PC como administrador.
+Agente 1.0 continua funcionando, mas aparece como "sem dados" nesta aba.
+
+Custo no PC (medido num notebook i5 de 12 nucleos): 2,5 s de CPU a cada
+5 min (conferencia) e 3,5 s a cada 15 min (envio): ~1% de um nucleo.
+
+ATUALIZACAO AUTOMATICA DO AGENTE (v3.4, agente 1.2)
+----------------------------------------------------
+Rodar o .bat em cada PC so e preciso UMA vez. Depois disso o agente se atualiza
+sozinho pelo mesmo HTTPS (porta 8766) que ja usa para mandar o inventario.
+
+Como publicar uma versao nova para todos os PCs
+  1. Trocar o arquivo agente\agente.ps1 na pasta do monitor no servidor pela
+     versao nova (a linha $AgenteVersao = 'x.y' diz a versao).
+  2. Pronto. Cada PC confere a versao em todo envio (ao ligar o Windows e a
+     cada 15 min) e, se for DIFERENTE da instalada, atualiza.
+  Voltar uma versao com problema: colocar o agente.ps1 anterior de volta no
+  servidor; os PCs voltam sozinhos (atualiza quando e diferente, nao so maior).
+
+O que o agente faz em cada atualizacao (sem janela, sem parar o PC)
+  - baixa o script novo e confere ANTES de mexer no atual: tamanho, SHA-256,
+    sintaxe do PowerShell, versao dentro do arquivo, e se fala com o mesmo
+    servidor/chave/certificado;
+  - troca de uma vez so (o atual vira agente.ps1.anterior);
+  - roda a versao nova, que reaplica a tarefa agendada e manda um envio;
+  - se a versao nova der erro ou travar (4 min), volta a anterior sozinho e
+    so tenta aquela versao de novo depois de 24 h (download com problema:
+    1 h), ou assim que o servidor publicar outra;
+  - servidor fora do ar: segue na versao instalada e tenta no proximo envio;
+  - registra no agente.log: versao anterior, nova e resultado.
+
+No painel
+  - Inventario: etiqueta com a versao de cada PC (amarela = diferente da
+    publicada), filtro e contador "Agente desatualizado", etiqueta vermelha
+    "atualizacao falhou"; no detalhe, "Ultima atualizacao automatica".
+  - Cadastro > Agente: versao publicada, se a atualizacao esta ligada e
+    quantos PCs em cada versao.
+  - Desligar: config.ini [inventario] atualizar_agentes = nao.
+
+SEGURANCA: quem consegue alterar agente\agente.ps1 na pasta do monitor
+consegue rodar programa como SYSTEM em todos os PCs. Essa pasta no servidor
+deve ser so de Administradores. Agentes 1.0 e 1.1 nao se atualizam: rodar o
+.bat novo uma vez.
+
 Cadastro em lote (Cadastro > filial > "Adicionar varios de uma vez")
   Uma linha por dispositivo:  IP;tipo;nome   (nome opcional)
       172.168.64.1;Roteador principal
@@ -84,11 +243,15 @@ INSTALACAO NO SERVIDOR
      - cria a tarefa agendada "Monitor de Filiais" (conta SYSTEM, inicia
        com o Windows sem ninguem logado e religa o monitor a cada 5 min se
        ele tiver parado);
-     - libera a porta 8765 no firewall (redes de dominio e privada);
+     - libera as portas 8765 (painel) e 8766 (agentes de inventario) no
+       firewall (redes de dominio e privada);
      - inicia o monitor e confere se respondeu.
-5. No PC que vai tocar o alarme: abrir http://NOMEDOSERVIDOR:8765 e clicar
+5. Inventario: de um PC de filial, testar se chega na porta dos agentes:
+       Test-NetConnection NOMEDOSERVIDOR -Port 8766
+   (TcpTestSucceeded : True). Depois instalar o agente num PC de teste.
+6. No PC que vai tocar o alarme: abrir http://NOMEDOSERVIDOR:8765 e clicar
    em "Ativar alarme sonoro".
-6. Prova final: reiniciar o servidor uma vez e conferir que o painel voltou.
+7. Prova final: reiniciar o servidor uma vez e conferir que o painel voltou.
 
 Mudou o config.ini: Cadastro > Encerrar monitor; a tarefa religa em ate
 5 minutos com o config novo. Desinstalar: desinstalar_servidor.bat como
@@ -107,6 +270,13 @@ Arquivos
   config.ini ........... configuracao
   monitor.db ........... historico (SQLite)
   monitor.log .......... quedas, retornos e erros
+  agente\ .............. modelos do agente (o painel gera o .bat pronto)
+  (no monitor.db, v3.3) pc_volumes, pc_volumes_dia, pc_metricas, pc_ram_dia,
+                         pc_apps, pc_apps_eventos: saude dos PCs
+  agente_certificado.pem / agente_chave.pem
+                         certificado HTTPS dos agentes (criado sozinho; se
+                         apagar, um novo e gerado e os PCs param de enviar
+                         ate rodar o .bat novo)
   backup_v2_20261106 ... copia da v2 e do banco antes da migracao (06/11)
 
 Espaco em disco (estimativa, medido 122 bytes por ping)
@@ -114,6 +284,7 @@ Espaco em disco (estimativa, medido 122 bytes por ping)
   resumo por dia (calendario/relatorio) fica para sempre.
      16 dispositivos ....... ~0,2 GB      80 dispositivos ... ~0,9 GB
     160 dispositivos ....... ~1,7 GB
+  PCs do agente sao pingados 10x menos (5 min): 100 PCs ~ 10 dispositivos.
 
 Como os numeros sao calculados
 ------------------------------
@@ -131,5 +302,20 @@ Limitacoes
 - Se a rede do proprio servidor cair, todas as filiais aparecem FORA.
 - Equipamento que bloqueia ping aparece sempre FORA.
 - Senha do painel e simples (HTTP sem criptografia): so para a rede interna.
+- Agente de inventario: antivirus pode bloquear .bat/PowerShell novo
+  (liberar a pasta C:\ProgramData\Supertex\AgenteInventario se precisar);
+  GPO com politica de execucao "AllSigned" impede o agente (o .bat usa
+  -ExecutionPolicy Bypass, que a GPO sobrepoe).
+- PC desligado aparece FORA no inventario (normal; nao toca alarme).
+- Saude dos PCs: memoria por processo = "working set" (o que o Gerenciador
+  de Tarefas e o tasklist mostram); somar por nome conta duas vezes a
+  memoria compartilhada, entao Chrome/Edge com muitas abas passam de 2 GB
+  com facilidade. Se marcar PCs demais, suba processo_excessivo_gb.
+- Programas da Microsoft Store (apps UWP) nao entram na lista.
+- Atualizacao automatica: o PC so ve a versao nova no proximo envio (ate
+  15 min, ou ao ligar). Testada como usuario comum (troca, conferencia e volta);
+  como SYSTEM pela tarefa agendada ainda nao (precisa administrador).
+- Unidade USB externa aparece enquanto estiver ligada.
 - Nao testado ainda: instalacao como tarefa agendada no servidor (precisa
-  administrador) e o volume real da sirene.
+  administrador), o volume real da sirene e o agente instalado de verdade
+  (tarefa como SYSTEM, reinicio do PC).

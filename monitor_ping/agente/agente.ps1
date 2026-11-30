@@ -1,0 +1,555 @@
+param([switch]$Instalar, [switch]$Desinstalar, [switch]$Agora, [switch]$PosAtualizacao, [string]$De = '')
+# ============================================================================================
+# Supertex - Agente corporativo de inventario
+# Envia ao Monitor de Filiais (servidor da TI) os dados de REDE, SISTEMA e HARDWARE deste PC:
+#   nome, IP, mascara, gateway, MAC, DNS, usuario logado, Windows, fabricante/modelo/serie,
+#   processador, memoria e discos.
+# Monitoramento (v1.1): espaco de cada unidade (C:, D:...), uso da memoria RAM, os 15 processos
+#   que mais usam memoria (so nome e memoria) e a lista de programas instalados (nome, versao,
+#   fabricante, data).
+# NAO coleta senhas, arquivos, documentos, titulos de janela nem historico de navegacao.
+# Fica em C:\ProgramData\Supertex\AgenteInventario e roda pela tarefa agendada
+# "\Supertex\Agente de Inventario" (conta SYSTEM, sem janela) ao ligar o Windows e a cada 5 min.
+# Envia quando o cadastro muda e a cada 15 min (o servidor pode mudar esse intervalo); a lista de
+# programas so vai quando muda. Erros: agente.log na mesma pasta.
+# Atualizacao automatica (v1.2): quando o servidor publica outra versao, o agente baixa pelo mesmo
+# HTTPS, confere tamanho, SHA-256, sintaxe, versao e servidor/chave/certificado, troca o arquivo de
+# uma vez (o anterior fica em agente.ps1.anterior), roda a versao nova e, se ela falhar, volta sozinho.
+# Desinstalar: desinstalar_agente.bat (como administrador) ou pelo painel do monitor.
+# Gerado pelo Monitor de Filiais em __GERADO__ para __SERVIDOR__
+# ============================================================================================
+$ErrorActionPreference = 'Stop'
+$AgenteVersao = '1.2'
+$Servidor = '__SERVIDOR__'
+$Chave = '__CHAVE__'
+$Pino = '__PINO__'
+$Pasta = Join-Path $env:ProgramData 'Supertex\AgenteInventario'
+$TarefaNome = 'Agente de Inventario'
+$TarefaPasta = '\Supertex\'
+$ArqLog = Join-Path $Pasta 'agente.log'
+$ArqEstado = Join-Path $Pasta 'estado.json'
+$ArqInstalacao = Join-Path $Pasta 'instalacao.txt'
+$ArqAppsUsuarios = Join-Path $Pasta 'apps_usuarios.json'
+$ArqAgente = Join-Path $Pasta 'agente.ps1'
+$ArqNovo = Join-Path $Pasta 'agente.ps1.novo'
+$ArqAnterior = Join-Path $Pasta 'agente.ps1.anterior'
+$ArqTrava = Join-Path $Pasta 'atualizando.trava'
+$IntervaloPadraoMin = 15   # envio de disco/memoria/processos; o servidor manda o valor do config.ini
+$script:ErroRegistrado = $false
+
+function Escrever-Log([string]$Msg) {
+    try {
+        if (-not (Test-Path $Pasta)) { return }
+        if ((Test-Path $ArqLog) -and (Get-Item $ArqLog).Length -gt 1MB) { Move-Item $ArqLog "$ArqLog.1" -Force }
+        $Msg = ($Msg -replace '\s*[\r\n]+\s*', ' ').Trim()   # uma linha por registro
+        Add-Content -Path $ArqLog -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $Msg) -Encoding UTF8
+    } catch {}
+}
+
+function Txt($v) {
+    if ($null -eq $v) { return '' }
+    return (([string]$v) -replace '\s+', ' ').Trim()
+}
+
+function Ler-Wmi([string]$Classe, [string]$Filtro) {
+    try {
+        if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) {
+            if ($Filtro) { return @(Get-CimInstance -ClassName $Classe -Filter $Filtro -ErrorAction Stop) }
+            return @(Get-CimInstance -ClassName $Classe -ErrorAction Stop)
+        }
+        if ($Filtro) { return @(Get-WmiObject -Class $Classe -Filter $Filtro -ErrorAction Stop) }
+        return @(Get-WmiObject -Class $Classe -ErrorAction Stop)
+    } catch {
+        Escrever-Log "Aviso: nao consegui ler $Classe ($($_.Exception.Message))"
+        return @()
+    }
+}
+
+function Serie-Valida($s) {
+    $s = Txt $s
+    if ($s.Length -lt 3) { return '' }
+    if ($s -match '^(0+|1234567890|To be filled.*|Default string|System Serial Number|Not Specified|None|N/A|Chassis Serial Number|O\.?E\.?M\.?|Not Applicable|Invalid)$') { return '' }
+    return $s
+}
+
+function Coletar {
+    $cs = Ler-Wmi 'Win32_ComputerSystem' | Select-Object -First 1
+    $csp = Ler-Wmi 'Win32_ComputerSystemProduct' | Select-Object -First 1
+    $bios = Ler-Wmi 'Win32_BIOS' | Select-Object -First 1
+    $os = Ler-Wmi 'Win32_OperatingSystem' | Select-Object -First 1
+    $cpu = Ler-Wmi 'Win32_Processor' | Select-Object -First 1
+
+    # memoria instalada = soma dos pentes (se o Windows nao informar, usa o total visivel)
+    $ram = 0
+    foreach ($m in (Ler-Wmi 'Win32_PhysicalMemory')) { $ram += [double]$m.Capacity }
+    if ($ram -le 0 -and $cs) { $ram = [double]$cs.TotalPhysicalMemory }
+
+    # rede: o adaptador da rota padrao (menor metrica); sem rota, o primeiro com gateway
+    $placas = Ler-Wmi 'Win32_NetworkAdapterConfiguration' 'IPEnabled = TRUE'
+    $placa = $null
+    try {
+        $rota = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop |
+            Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric } | Select-Object -First 1
+        if ($rota) { $placa = $placas | Where-Object { $_.InterfaceIndex -eq $rota.ifIndex } | Select-Object -First 1 }
+    } catch {}
+    if (-not $placa) { $placa = $placas | Where-Object { $_.DefaultIPGateway } | Sort-Object { [int]$_.IPConnectionMetric } | Select-Object -First 1 }
+    if (-not $placa) { $placa = $placas | Select-Object -First 1 }
+    $ip = ''; $mascara = ''; $gw = ''; $mac = ''; $dns = @()
+    if ($placa) {
+        $ips = @($placa.IPAddress); $masks = @($placa.IPSubnet)
+        for ($i = 0; $i -lt $ips.Count; $i++) {
+            if ($ips[$i] -match '^\d+\.\d+\.\d+\.\d+$') { $ip = $ips[$i]; if ($i -lt $masks.Count) { $mascara = $masks[$i] }; break }
+        }
+        $gw = Txt (@($placa.DefaultIPGateway) | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' } | Select-Object -First 1)
+        $mac = Txt $placa.MACAddress
+        $dns = @(@($placa.DNSServerSearchOrder) | Where-Object { $_ } | ForEach-Object { [string]$_ })
+    }
+
+    # discos fisicos (sem pendrive/USB); SSD ou HDD quando o Windows informa
+    $tipos = @{}
+    try { foreach ($f in (Get-PhysicalDisk -ErrorAction Stop)) { $tipos[(Txt $f.FriendlyName)] = (Txt $f.MediaType) } } catch {}
+    $discos = @()
+    foreach ($d in (Ler-Wmi 'Win32_DiskDrive')) {
+        if ((Txt $d.InterfaceType) -eq 'USB' -or (Txt $d.MediaType) -match 'Removable|Remov') { continue }
+        $modelo = Txt $d.Model
+        $tipo = ''
+        if ($tipos.ContainsKey($modelo) -and $tipos[$modelo] -notin @('', 'Unspecified', '0')) { $tipo = $tipos[$modelo] }
+        $discos += New-Object PSObject -Property ([ordered]@{
+            modelo = $modelo; tamanho_gb = [math]::Round([double]$d.Size / 1GB, 0); tipo = $tipo; interface = Txt $d.InterfaceType })
+    }
+
+    # versao do Windows (ex. 23H2) e build completo
+    $versao = ''; $build = Txt $os.BuildNumber
+    try {
+        $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+        $versao = Txt $cv.DisplayVersion
+        if (-not $versao) { $versao = Txt $cv.ReleaseId }
+        if ($null -ne $cv.UBR) { $build = "$build.$($cv.UBR)" }
+    } catch {}
+
+    # identificador unico do PC: UUID da placa-mae; sem UUID valido, numero de serie; por ultimo, o MAC
+    $uuid = (Txt $csp.UUID).ToUpper()
+    if ($uuid -notmatch '^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$' -or $uuid -match '^(0{8}-0{4}-0{4}-0{4}-0{12}|F{8}-F{4}-F{4}-F{4}-F{12})$') { $uuid = '' }
+    $serie = Serie-Valida $bios.SerialNumber
+    if (-not $serie) { $serie = Serie-Valida $csp.IdentifyingNumber }
+    if ($uuid) { $maquina = 'UUID:' + $uuid }
+    elseif ($serie) { $maquina = 'SN:' + ($serie -replace '[^A-Za-z0-9._-]', '') }
+    else { $maquina = 'MAC:' + (($mac -replace '[^0-9A-Fa-f]', '').ToUpper()) }
+
+    $instalacao = ''
+    if (Test-Path $ArqInstalacao) { $instalacao = Txt (Get-Content $ArqInstalacao -TotalCount 1) }
+    if ([Environment]::Is64BitOperatingSystem) { $arq = '64 bits' } else { $arq = '32 bits' }
+
+    return [ordered]@{
+        maquina = $maquina; instalacao = $instalacao; agente_versao = $AgenteVersao
+        hostname = $env:COMPUTERNAME; dominio = Txt $cs.Domain; usuario = Txt $cs.UserName
+        so = Txt $os.Caption; versao = $versao; build = $build; arquitetura = $arq
+        fabricante = Txt $cs.Manufacturer; modelo = Txt $cs.Model; serie = $serie; uuid = $uuid
+        cpu = Txt $cpu.Name; nucleos = [int]$cpu.NumberOfCores; threads = [int]$cpu.NumberOfLogicalProcessors
+        ram_gb = [math]::Round($ram / 1GB, 1)
+        ip = $ip; mascara = Txt $mascara; gateway = $gw; mac = $mac; dns = $dns
+        discos = $discos
+    }
+}
+
+# ------------------------------------------------------------------------------- monitoramento (v1.1)
+# Espaco de cada unidade local (C:, D:...). SSD ou HD pelo disco fisico onde a unidade esta.
+function Coletar-Volumes {
+    $fis = @{}
+    try { foreach ($f in (Get-PhysicalDisk -ErrorAction Stop)) { $fis[[string]$f.DeviceId] = $f } } catch {}
+    $porLetra = @{}
+    try {
+        foreach ($p in (Get-Partition -ErrorAction Stop | Where-Object { $_.DriveLetter })) {
+            $porLetra[([string]$p.DriveLetter).ToUpper() + ':'] = $fis[[string]$p.DiskNumber]
+        }
+    } catch {}
+    $r = @()
+    foreach ($v in (Ler-Wmi 'Win32_LogicalDisk' 'DriveType = 3')) {
+        if (-not $v.Size -or [double]$v.Size -le 0) { continue }
+        $letra = (Txt $v.DeviceID).ToUpper()
+        $f = $porLetra[$letra]
+        $tipo = ''; $modelo = ''; $bus = ''
+        if ($f) {
+            $tipo = Txt $f.MediaType; $bus = Txt $f.BusType; $modelo = Txt $f.FriendlyName
+            if ($tipo -notin @('SSD', 'HDD')) { if ($bus -eq 'NVMe') { $tipo = 'SSD' } else { $tipo = '' } }
+        }
+        $r += New-Object PSObject -Property ([ordered]@{
+            letra = $letra; rotulo = Txt $v.VolumeName; sistema = Txt $v.FileSystem
+            total_gb = [math]::Round([double]$v.Size / 1GB, 2); livre_gb = [math]::Round([double]$v.FreeSpace / 1GB, 2)
+            tipo = $tipo; modelo = $modelo; barramento = $bus })
+    }
+    return $r
+}
+
+# Memoria RAM: total e disponivel agora
+function Coletar-Memoria {
+    $os = Ler-Wmi 'Win32_OperatingSystem' | Select-Object -First 1
+    if (-not $os) { return $null }
+    return [ordered]@{ total_mb = [math]::Round([double]$os.TotalVisibleMemorySize / 1024)
+                       livre_mb = [math]::Round([double]$os.FreePhysicalMemory / 1024) }
+}
+
+# Os processos que mais usam memoria, somados por nome (ex. 30 processos do Chrome = 1 linha).
+# So nome, descricao do programa e memoria: nao le titulo de janela nem quem esta usando.
+function Coletar-Processos([int]$Quantos = 15) {
+    $grupos = @{}
+    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
+        if ($p.Id -eq 0) { continue }
+        $n = $p.ProcessName
+        if (-not $grupos.ContainsKey($n)) { $grupos[$n] = @{ mb = 0.0; qtd = 0; id = $p.Id } }
+        $grupos[$n].mb += $p.WorkingSet64 / 1MB
+        $grupos[$n].qtd += 1
+    }
+    $r = @()
+    foreach ($g in ($grupos.GetEnumerator() | Sort-Object { $_.Value.mb } -Descending | Select-Object -First $Quantos)) {
+        $desc = ''
+        try {
+            $caminho = (Get-Process -Id $g.Value.id -ErrorAction Stop).Path
+            if ($caminho) { $desc = Txt ([Diagnostics.FileVersionInfo]::GetVersionInfo($caminho).FileDescription) }
+        } catch {}
+        $r += New-Object PSObject -Property ([ordered]@{
+            nome = $g.Key; descricao = $desc; qtd = $g.Value.qtd; ram_mb = [math]::Round($g.Value.mb) })
+    }
+    return $r
+}
+
+# Programas instalados: o que aparece em "Aplicativos instalados" (registro Uninstall), sem
+# componentes do Windows e sem atualizacoes (KB).
+function Ler-Desinstalar([string]$Chave, [string]$Escopo) {
+    $r = @()
+    foreach ($k in @(Get-ItemProperty -Path $Chave -ErrorAction SilentlyContinue)) {
+        $nome = Txt $k.DisplayName
+        if (-not $nome -or $k.SystemComponent -eq 1 -or $k.ParentKeyName) { continue }
+        if ((Txt $k.ReleaseType) -match 'Update|Hotfix' -or $nome -match '^(Security Update|Update|Hotfix) for |\(KB\d{6,}\)') { continue }
+        $data = ''
+        if ((Txt $k.InstallDate) -match '^(\d{4})(\d{2})(\d{2})$') { $data = "$($Matches[1])-$($Matches[2])-$($Matches[3])" }
+        $r += New-Object PSObject -Property ([ordered]@{
+            nome = $nome; versao = Txt $k.DisplayVersion; fabricante = Txt $k.Publisher; instalado_em = $data; escopo = $Escopo })
+    }
+    return $r
+}
+
+function Coletar-Apps {
+    $base = 'Microsoft\Windows\CurrentVersion\Uninstall\*'
+    $lista = @()
+    $lista += Ler-Desinstalar "HKLM:\SOFTWARE\$base" 'maquina'
+    $lista += Ler-Desinstalar "HKLM:\SOFTWARE\WOW6432Node\$base" 'maquina'
+    # Programas instalados so para um usuario (Teams, Zoom...): le os perfis abertos agora e guarda a
+    # ultima lista de cada perfil, para o programa nao "sumir" quando a pessoa sai e "voltar" quando entra.
+    $cache = @{}
+    try {
+        if (Test-Path $ArqAppsUsuarios) {
+            (Get-Content $ArqAppsUsuarios -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $cache[$_.Name] = @($_.Value) }
+        }
+    } catch { $cache = @{} }
+    foreach ($h in @(Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
+        $sid = $h.PSChildName
+        if ($sid -match '^S-1-5-21-[\d-]+$') { $cache[$sid] = @(Ler-Desinstalar "Registry::HKEY_USERS\$sid\Software\$base" 'usuario') }
+    }
+    $perfis = @{}
+    try { Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction Stop | ForEach-Object { $perfis[$_.PSChildName] = 1 } } catch {}
+    foreach ($sid in @($cache.Keys)) { if ($perfis.Count -and -not $perfis.ContainsKey($sid)) { $cache.Remove($sid) } }  # perfil apagado
+    try { if (Test-Path $Pasta) { ConvertTo-Json -InputObject $cache -Depth 4 -Compress | Set-Content $ArqAppsUsuarios -Encoding UTF8 } } catch {}
+    foreach ($sid in @($cache.Keys)) { $lista += $cache[$sid] }
+    # um item por nome+versao (o mesmo programa pode estar em 32 e 64 bits ou em dois perfis)
+    $vistos = @{}; $r = @()
+    foreach ($a in ($lista | Sort-Object { $_.nome }, { $_.versao })) {
+        $k = ($a.nome + '|' + $a.versao).ToLowerInvariant()
+        if ($vistos.ContainsKey($k)) { continue }
+        $vistos[$k] = 1
+        $r += New-Object PSObject -Property ([ordered]@{
+            nome = $a.nome; versao = $a.versao; fabricante = $a.fabricante; instalado_em = $a.instalado_em; escopo = $a.escopo })
+    }
+    return $r
+}
+
+function Hash-Texto([string]$Texto) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Texto))).Replace('-', '')
+}
+
+# HTTPS so com o certificado do servidor da TI (confere a impressao digital SHA-256)
+function Preparar-Https {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    if (-not ('SupertexPinoCertificado' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+public static class SupertexPinoCertificado {
+    public static string Esperado = "";
+    public static bool Validar(object remetente, X509Certificate cert, X509Chain cadeia, SslPolicyErrors erros) {
+        if (cert == null || String.IsNullOrEmpty(Esperado)) return false;
+        using (SHA256 h = SHA256.Create()) {
+            string hex = BitConverter.ToString(h.ComputeHash(cert.GetRawCertData())).Replace("-", "");
+            return String.Equals(hex, Esperado, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+}
+'@
+    }
+    [SupertexPinoCertificado]::Esperado = $Pino
+    [Net.ServicePointManager]::ServerCertificateValidationCallback = [Delegate]::CreateDelegate(
+        [Net.Security.RemoteCertificateValidationCallback], [SupertexPinoCertificado].GetMethod('Validar'))
+}
+
+function Enviar([string]$Json) {
+    Preparar-Https
+    $corpo = [Text.Encoding]::UTF8.GetBytes($Json)
+    return Invoke-RestMethod -Method Post -Uri "$Servidor/api/agente/inventario" -Body $corpo `
+        -ContentType 'application/json; charset=utf-8' -Headers @{ 'X-Chave-Agente' = $Chave; 'X-Agente-Servidor' = $Servidor } -TimeoutSec 30 -UseBasicParsing
+}
+
+function Ler-Estado {
+    $e = [ordered]@{ hash = ''; ultimo_ok = ''; falhas = 0; apps_hash = ''; intervalo = $IntervaloPadraoMin; forcar = $false
+                     atualizacao = ''; recusada_versao = ''; recusada_ate = '' }
+    try {
+        if (Test-Path $ArqEstado) {
+            $j = Get-Content $ArqEstado -Raw | ConvertFrom-Json
+            foreach ($k in @($e.Keys)) { if ($null -ne $j.$k) { $e[$k] = $j.$k } }
+        }
+    } catch {}
+    return $e
+}
+
+function Gravar-Estado($e) {
+    (New-Object PSObject -Property $e) | ConvertTo-Json | Set-Content -Path $ArqEstado -Encoding UTF8
+}
+
+function Remover-Agente([string]$Motivo) {
+    Escrever-Log "Desinstalando: $Motivo"
+    $ErrorActionPreference = 'Continue'  # um passo que falhar nao pode impedir os outros
+    try { Unregister-ScheduledTask -TaskName $TarefaNome -TaskPath $TarefaPasta -Confirm:$false -ErrorAction Stop } catch {
+        try { & schtasks.exe /Delete /TN "$TarefaPasta$TarefaNome" /F *> $null } catch {}
+    }
+    # apaga a pasta alguns segundos depois (este script ainda esta rodando)
+    Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -WindowStyle Hidden `
+        -ArgumentList "/c timeout /t 5 /nobreak >nul & rmdir /s /q `"$Pasta`""
+}
+
+function Executar-Coleta([bool]$Forcar) {
+    $est = Ler-Estado
+    $dados = Coletar
+    $dados.atualizacao = [string]$est.atualizacao   # resultado da ultima atualizacao automatica (aparece no painel)
+    $hash = Hash-Texto ($dados | ConvertTo-Json -Depth 5 -Compress)
+    $intervalo = [math]::Max(5, [math]::Min(1440, [int]$est.intervalo))
+    $vencido = $true
+    if ($est.ultimo_ok) { try { $vencido = ((Get-Date) - [datetime]$est.ultimo_ok).TotalMinutes -ge ($intervalo - 1) } catch {} }
+    # primeira execucao depois de ligar o Windows: sempre fala com o servidor (e confere a versao publicada)
+    $ligouAgora = $false
+    try {
+        $boot = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+        if ($boot -is [datetime] -and $est.ultimo_ok) { $ligouAgora = [datetime]$est.ultimo_ok -lt $boot }
+    } catch {}
+    if (-not $Forcar -and -not $est.forcar -and -not $ligouAgora -and $est.hash -eq $hash -and -not $vencido -and [int]$est.falhas -eq 0) { return $null }
+
+    # disco, memoria e processos vao em todo envio; a lista de programas so quando mudou (ou o servidor pediu)
+    $apps = @(Coletar-Apps)
+    $appsHash = Hash-Texto (ConvertTo-Json -InputObject $apps -Depth 4 -Compress)
+    $mon = [ordered]@{ volumes = @(Coletar-Volumes); memoria = Coletar-Memoria; processos = @(Coletar-Processos)
+                       apps_hash = $appsHash; apps_qtd = $apps.Count }
+    if ($appsHash -ne $est.apps_hash) { $mon.apps = $apps }
+    $dados.monitoramento = $mon
+    $json = $dados | ConvertTo-Json -Depth 6 -Compress
+    try {
+        $r = Enviar $json
+    } catch {
+        $est.falhas = [int]$est.falhas + 1
+        Gravar-Estado $est
+        $msg = $_.Exception.Message
+        if ($_.Exception.InnerException) { $msg += ' / ' + $_.Exception.InnerException.Message }
+        Escrever-Log "Erro ao enviar para $Servidor (tentativa $($est.falhas); tenta de novo na proxima execucao): $msg"
+        $script:ErroRegistrado = $true
+        throw
+    }
+    $falhasAntes = [int]$est.falhas
+    $hashAntes = $est.hash
+    $est.hash = $hash; $est.ultimo_ok = Get-Date -Format 's'; $est.falhas = 0; $est.forcar = $false
+    if ($mon.Contains('apps')) {
+        $est.apps_hash = $appsHash
+        Escrever-Log "Lista de programas instalados enviada ($($apps.Count) programas)."
+    }
+    if ($r.pedir_apps) { $est.apps_hash = ''; $est.forcar = $true }  # o servidor nao tem a lista: manda na proxima
+    if ($r.intervalo_min) { $est.intervalo = [int]$r.intervalo_min }
+    Gravar-Estado $est
+    if ($falhasAntes -gt 0) { Escrever-Log "Envio voltou a funcionar depois de $falhasAntes falha(s)." }
+    if ($hashAntes -ne $hash) {
+        $onde = if ($r.filial) { "filial $($r.filial)" } else { "gateway $($dados.gateway) ainda sem filial no painel" }
+        Escrever-Log "Enviado: $($dados.hostname) $($dados.ip) usuario '$($dados.usuario)' ($onde)."
+    }
+    if ($r.acao -eq 'desinstalar') { Remover-Agente 'pedido pelo painel do Monitor de Filiais' }
+    return $r
+}
+
+# ------------------------------------------------------------------------------- atualizacao automatica
+function Hash-Arquivo([string]$Arq) { return (Get-FileHash -Path $Arq -Algorithm SHA256).Hash }
+
+function Marcar-Recusa([string]$Versao, [int]$Horas, [string]$Motivo) {
+    $est = Ler-Estado
+    $est.recusada_versao = $Versao
+    $est.recusada_ate = (Get-Date).AddHours($Horas).ToString('s')
+    $est.atualizacao = "$AgenteVersao -> $Versao falhou em $(Get-Date -Format 'yyyy-MM-dd HH:mm'): $Motivo"
+    $est.forcar = $true   # o painel fica sabendo no proximo envio
+    Gravar-Estado $est
+    Escrever-Log "Atualizacao para $Versao NAO feita: $Motivo. Continua na versao $AgenteVersao; tenta de novo em $Horas h (ou quando o servidor publicar outra versao)."
+}
+
+# Baixa a versao publicada e confere TUDO antes de encostar no agente atual. Devolve '' (ok) ou o motivo.
+function Baixar-E-Validar($Info, [string]$Nova) {
+    try {
+        Preparar-Https
+        if (Test-Path $ArqNovo) { Remove-Item $ArqNovo -Force }
+        $wc = New-Object Net.WebClient
+        $wc.Headers['X-Chave-Agente'] = $Chave
+        $wc.Headers['X-Agente-Servidor'] = $Servidor
+        $bytes = $wc.DownloadData("$Servidor/api/agente/atualizacao")
+    } catch {
+        $m = $_.Exception.Message
+        if ($_.Exception.InnerException) { $m += ' / ' + $_.Exception.InnerException.Message }
+        return "servidor indisponivel ou download interrompido ($m)"
+    }
+    if ($Info.tamanho -and $bytes.Length -ne [int]$Info.tamanho) { return "tamanho baixado $($bytes.Length) diferente do anunciado $($Info.tamanho)" }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $h = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '')
+    if ($h -ne [string]$Info.sha256) { return 'SHA-256 do arquivo baixado nao confere (download incompleto ou alterado)' }
+    $txt = [Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xFEFF)
+    $erros = $null
+    [void][Management.Automation.Language.Parser]::ParseInput($txt, [ref]$null, [ref]$erros)
+    if ($erros -and $erros.Count) { return "o script novo tem erro de sintaxe (linha $($erros[0].Extent.StartLineNumber): $($erros[0].Message))" }
+    if ($txt -notmatch ("(?m)^\`$AgenteVersao = '" + [regex]::Escape($Nova) + "'")) { return "a versao dentro do arquivo nao e a $Nova anunciada" }
+    foreach ($par in @(@('Servidor', $Servidor), @('Chave', $Chave), @('Pino', $Pino))) {
+        if ($txt -cnotmatch ("(?m)^\`$" + $par[0] + " = '" + [regex]::Escape($par[1]) + "'")) {
+            return "o script novo nao fala com o mesmo servidor/chave/certificado (`$$($par[0]) diferente)"
+        }
+    }
+    [IO.File]::WriteAllBytes($ArqNovo, $bytes)
+    if ((Hash-Arquivo $ArqNovo) -ne $h) { return 'o arquivo gravado no disco nao confere com o baixado' }
+    return ''
+}
+
+function Atualizar-Agente($Info) {
+    $nova = Txt $Info.versao
+    if (-not $nova -or $nova -eq $AgenteVersao) { return }   # mesma versao: nada a fazer
+    $est = Ler-Estado
+    if ($est.recusada_versao -eq $nova -and $est.recusada_ate) {
+        try { if ((Get-Date) -lt [datetime]$est.recusada_ate) { return } } catch {}
+    }
+    $trava = $null
+    try { $trava = [IO.File]::Open($ArqTrava, 'OpenOrCreate', 'ReadWrite', 'None') } catch { return }  # outra execucao ja esta atualizando
+    try {
+        Escrever-Log "Atualizacao: instalada $AgenteVersao, publicada no servidor $nova. Baixando e conferindo..."
+        $motivo = Baixar-E-Validar $Info $nova
+        if ($motivo) { if (Test-Path $ArqNovo) { Remove-Item $ArqNovo -Force }; Marcar-Recusa $nova 1 $motivo; return }
+        # troca de uma vez: o atual vira .anterior e o novo assume (nunca fica arquivo pela metade)
+        try { [IO.File]::Replace($ArqNovo, $ArqAgente, $ArqAnterior, $true) }
+        catch {
+            Copy-Item $ArqAgente $ArqAnterior -Force
+            if ((Hash-Arquivo $ArqAnterior) -ne (Hash-Arquivo $ArqAgente)) { Marcar-Recusa $nova 1 'nao consegui guardar a copia da versao atual'; return }
+            Move-Item $ArqNovo $ArqAgente -Force
+        }
+        if ((Hash-Arquivo $ArqAgente) -ne [string]$Info.sha256) {
+            Copy-Item $ArqAnterior $ArqAgente -Force
+            Marcar-Recusa $nova 1 'o arquivo trocado nao confere; voltou a versao anterior'; return
+        }
+        Escrever-Log "Atualizacao: $AgenteVersao -> $nova copiada e conferida (SHA-256 ok). Testando a versao nova..."
+        $p = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -PassThru `
+            -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+                            '-File', "`"$ArqAgente`"", '-PosAtualizacao', '-De', $AgenteVersao)
+        $null = $p.Handle   # sem isso o PowerShell 5.1 nao devolve o codigo de saida
+        $terminou = $p.WaitForExit(240000)
+        if (-not $terminou) { try { $p.Kill() } catch {} }
+        if (-not $terminou -or $p.ExitCode -ne 0) {
+            Copy-Item $ArqAnterior $ArqAgente -Force
+            $porque = if ($terminou) { "terminou com erro (codigo $($p.ExitCode))" } else { 'travou (mais de 4 min)' }
+            Marcar-Recusa $nova 24 "a versao nova $porque; voltou para a $AgenteVersao"
+        }
+    } finally {
+        if ($trava) { $trava.Close() }
+        Remove-Item $ArqTrava -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# Roda na versao nova logo depois da troca. Se sair com erro, a versao anterior volta.
+function Pos-Atualizacao([string]$Anterior) {
+    try { Registrar-Tarefa }   # mudancas na tarefa agendada tambem chegam pela atualizacao
+    catch { Escrever-Log "Atualizacao: tarefa agendada mantida como estava ($($_.Exception.Message))." }
+    $est = Ler-Estado
+    $est.atualizacao = "$Anterior -> $AgenteVersao ok em $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
+    $est.recusada_versao = ''; $est.recusada_ate = ''
+    Gravar-Estado $est
+    try { $null = Executar-Coleta $true }
+    catch {
+        if (-not $script:ErroRegistrado) { throw }   # erro do script novo (nao da rede): volta a versao anterior
+        Escrever-Log 'Atualizacao: versao nova instalada; o envio falhou agora e sera repetido na proxima execucao.'
+    }
+    Escrever-Log "Atualizacao concluida: $Anterior -> $AgenteVersao."
+}
+
+function Registrar-Tarefa {
+    $acao = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
+        -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Pasta\agente.ps1`""
+    $noBoot = New-ScheduledTaskTrigger -AtStartup
+    $repete = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 5)
+    $quem = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $conf = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew `
+        -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Hidden
+    Register-ScheduledTask -TaskName $TarefaNome -TaskPath $TarefaPasta -Action $acao -Trigger $noBoot, $repete `
+        -Principal $quem -Settings $conf -Force -ErrorAction Stop `
+        -Description 'Supertex - agente corporativo de inventario. Envia dados de rede, sistema, hardware, espaco em disco, memoria e programas instalados ao Monitor de Filiais da TI. Nao coleta senhas nem arquivos. Pasta: C:\ProgramData\Supertex\AgenteInventario' | Out-Null
+}
+
+function Instalar-Agente {
+    $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $admin) { Write-Host 'Precisa executar como administrador.' -ForegroundColor Red; exit 1 }
+    $jaTinha = Test-Path (Join-Path $Pasta 'agente.ps1')
+    New-Item -ItemType Directory -Path $Pasta -Force | Out-Null
+    # so SYSTEM e Administradores podem mexer na pasta: o script roda como SYSTEM
+    & icacls.exe $Pasta /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls falhou ($LASTEXITCODE) ao proteger $Pasta" }
+    Copy-Item -Path $PSCommandPath -Destination (Join-Path $Pasta 'agente.ps1') -Force
+    Set-Content -Path $ArqInstalacao -Value ([guid]::NewGuid().ToString()) -Encoding ASCII
+    if (Test-Path $ArqEstado) { Remove-Item $ArqEstado -Force }
+    @(
+        'Supertex - Agente corporativo de inventario'
+        ''
+        'Esta pasta e o agente de inventario da TI da Supertex. A cada 5 minutos (tarefa agendada'
+        '"\Supertex\Agente de Inventario", conta SYSTEM) ele le dados de rede, sistema e hardware'
+        'deste computador, o espaco livre de cada unidade, o uso de memoria, os processos que mais'
+        'usam memoria e a lista de programas instalados, e envia ao Monitor de Filiais por HTTPS.'
+        'Nao coleta senhas, arquivos, documentos, titulos de janela nem historico de navegacao.'
+        ''
+        "Servidor: $Servidor"
+        'Log de erros: agente.log'
+        'Desinstalar: desinstalar_agente.bat como administrador, ou pelo painel do monitor.'
+    ) | Set-Content -Path (Join-Path $Pasta 'LEIA-ME.txt') -Encoding ASCII
+
+    Registrar-Tarefa
+    Escrever-Log ("Agente $AgenteVersao " + $(if ($jaTinha) { 'atualizado' } else { 'instalado' }) + " (servidor $Servidor).")
+    if ($jaTinha) { Write-Host 'Agente ja estava instalado: atualizado (sem duplicar).' -ForegroundColor Yellow }
+    Write-Host "Tarefa agendada '$TarefaPasta$TarefaNome' criada (SYSTEM, ao ligar o Windows e a cada 5 min)."
+    Write-Host 'Primeira coleta e envio...'
+    try {
+        $r = Executar-Coleta $true
+        if ($r.filial) { Write-Host "OK: enviado. Filial identificada pelo gateway: $($r.filial)" -ForegroundColor Green }
+        else { Write-Host 'OK: enviado. O gateway deste PC ainda nao tem filial: vincule em Cadastro > Gateways sem filial.' -ForegroundColor Yellow }
+    } catch {
+        Write-Host "Instalado, mas o envio falhou agora: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host 'O agente tenta de novo a cada 5 minutos. Detalhes em agente.log.' -ForegroundColor Yellow
+    }
+}
+
+# ------------------------------------------------------------------------------- inicio
+try {
+    if ($Instalar) { Instalar-Agente; exit 0 }
+    if ($Desinstalar) { Remover-Agente 'desinstalar_agente'; exit 0 }
+    if ($PosAtualizacao) { Pos-Atualizacao $De; exit 0 }
+    $r = Executar-Coleta ([bool]$Agora)
+    # o servidor avisa na resposta quando publicou outra versao; servidor fora do ar = segue na atual
+    if ($r -and $r.atualizacao -and $r.acao -ne 'desinstalar') { Atualizar-Agente $r.atualizacao }
+    exit 0
+} catch {
+    if (-not $script:ErroRegistrado) { Escrever-Log "Erro: $($_.Exception.Message)" }
+    exit 1
+}

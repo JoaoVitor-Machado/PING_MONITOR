@@ -24,26 +24,30 @@ Uso:
     pythonw monitor_ping.py                 (segundo plano, abre o navegador)
     python  monitor_ping.py --sem-navegador (com console, para ver o log)
 """
-VERSAO = "3.1"
+VERSAO = "3.4"
 
 import argparse
 import base64
 import configparser
 import csv
+import hashlib
 import hmac
 import io
+import ipaddress
 import json
 import logging
 import re
+import secrets
 import socket
 import sqlite3
+import ssl
 import subprocess
 import sys
 import threading
 import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -74,6 +78,29 @@ porta = 8765
 # usuario e senha do painel; em branco = sem senha
 usuario =
 senha =
+
+[inventario]
+# porta HTTPS onde o agente de inventario dos PCs manda os dados (0 = desligado)
+porta_agente = 8766
+# nome ou IP que os PCs usam para chegar neste servidor (vai dentro do instalador do agente).
+# em branco = o nome usado para abrir o painel (ex. fileserver). Filial que nao resolve o nome: use o IP.
+endereco_agentes =
+# minutos entre um ping e outro nos PCs cadastrados pelo agente (so registro: sem alarme)
+intervalo_pcs_min = 5
+# --- monitoramento dos PCs (agente 1.1 ou mais novo): disco, memoria, processos e programas
+# minutos entre um envio e outro de disco/memoria/processos (o agente aprende o valor no envio seguinte)
+intervalo_metricas_min = 15
+# ocupacao do disco em %: acima de disco_atencao_pct = atencao (amarelo); acima de disco_critico_pct = critico
+disco_atencao_pct = 80
+disco_critico_pct = 90
+# uso da memoria RAM em % (media da ultima hora) acima do qual o PC fica em atencao
+ram_atencao_pct = 90
+# processo com consumo excessivo: acima de X GB ou acima de Y% da memoria do PC
+processo_excessivo_gb = 2
+processo_excessivo_pct = 30
+# atualizacao automatica dos agentes (1.2 ou mais novo): sim = quando a versao do agente.ps1 da pasta "agente"
+# deste monitor for diferente da instalada no PC, o agente baixa, confere e troca sozinho; nao = so pelo .bat
+atualizar_agentes = sim
 """
 
 RE_TEMPO = re.compile(r"(?:tempo|time)\s*[=<]\s*(\d+)\s*ms", re.I)
@@ -134,6 +161,20 @@ class Config:
         self.web_porta = w.getint("porta")
         self.web_usuario = w.get("usuario").strip()
         self.web_senha = w.get("senha")
+        i = cp["inventario"]
+        self.porta_agente = i.getint("porta_agente")
+        self.endereco_agentes = i.get("endereco_agentes").strip()
+        self.intervalo_pcs = max(self.intervalo, int(float(i.get("intervalo_pcs_min").replace(",", ".")) * 60))
+
+        def fl(k):
+            return float(i.get(k).replace(",", "."))
+        self.intervalo_metricas_min = int(min(1440, max(5, fl("intervalo_metricas_min"))))
+        self.disco_atencao = min(99.0, max(1.0, fl("disco_atencao_pct")))
+        self.disco_critico = min(99.9, max(self.disco_atencao, fl("disco_critico_pct")))
+        self.ram_atencao = min(100.0, max(1.0, fl("ram_atencao_pct")))
+        self.proc_gb = max(0.1, fl("processo_excessivo_gb"))
+        self.proc_pct = min(100.0, max(1.0, fl("processo_excessivo_pct")))
+        self.atualizar_agentes = i.get("atualizar_agentes").strip().lower() in ("sim", "s", "1", "true", "yes")
 
 
 # ---------------------------------------------------------------- banco
@@ -199,6 +240,54 @@ class Banco:
                     PRIMARY KEY (host_id, dia)
                 );
                 CREATE TABLE IF NOT EXISTS estado (chave TEXT PRIMARY KEY, valor TEXT);
+                CREATE TABLE IF NOT EXISTS inventario (
+                    id INTEGER PRIMARY KEY,
+                    maquina TEXT NOT NULL UNIQUE,
+                    host_id INTEGER,
+                    dados TEXT NOT NULL,
+                    hostname TEXT NOT NULL DEFAULT '',
+                    usuario TEXT NOT NULL DEFAULT '',
+                    ip TEXT NOT NULL DEFAULT '',
+                    gateway TEXT NOT NULL DEFAULT '',
+                    instalacao TEXT NOT NULL DEFAULT '',
+                    ip_desatualizado INTEGER NOT NULL DEFAULT 0,
+                    desinstalar TEXT NOT NULL DEFAULT '',
+                    primeiro_envio TEXT NOT NULL,
+                    ultima_mudanca TEXT NOT NULL,
+                    ultimo_envio TEXT NOT NULL,
+                    origem_ip TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS ix_inv_host ON inventario(host_id);
+                CREATE INDEX IF NOT EXISTS ix_inv_gw ON inventario(gateway);
+                CREATE TABLE IF NOT EXISTS gateways (gateway TEXT PRIMARY KEY, filial_id INTEGER NOT NULL);
+                -- v3.3: monitoramento dos PCs (inv_id = inventario.id, o mesmo identificador do PC)
+                CREATE TABLE IF NOT EXISTS pc_volumes (
+                    inv_id INTEGER NOT NULL, letra TEXT NOT NULL, rotulo TEXT NOT NULL DEFAULT '',
+                    sistema TEXT NOT NULL DEFAULT '', tipo TEXT NOT NULL DEFAULT '', modelo TEXT NOT NULL DEFAULT '',
+                    barramento TEXT NOT NULL DEFAULT '', total_gb REAL NOT NULL, livre_gb REAL NOT NULL,
+                    atualizado TEXT NOT NULL, PRIMARY KEY (inv_id, letra)) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS pc_volumes_dia (
+                    inv_id INTEGER NOT NULL, letra TEXT NOT NULL, dia TEXT NOT NULL, total_gb REAL NOT NULL,
+                    usado_gb REAL NOT NULL, usado_max_gb REAL NOT NULL,
+                    PRIMARY KEY (inv_id, letra, dia)) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS pc_metricas (
+                    inv_id INTEGER NOT NULL, ts TEXT NOT NULL, ram_pct REAL, disco_pct REAL,
+                    PRIMARY KEY (inv_id, ts)) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS ix_pcm_ts ON pc_metricas(ts);
+                CREATE TABLE IF NOT EXISTS pc_ram_dia (
+                    inv_id INTEGER NOT NULL, dia TEXT NOT NULL, soma REAL NOT NULL, n INTEGER NOT NULL,
+                    max_pct REAL NOT NULL, PRIMARY KEY (inv_id, dia)) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS pc_apps (
+                    inv_id INTEGER NOT NULL, chave TEXT NOT NULL, nome TEXT NOT NULL, versao TEXT NOT NULL DEFAULT '',
+                    fabricante TEXT NOT NULL DEFAULT '', instalado_em TEXT NOT NULL DEFAULT '',
+                    escopo TEXT NOT NULL DEFAULT '', visto_desde TEXT NOT NULL,
+                    PRIMARY KEY (inv_id, chave)) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS pc_apps_eventos (
+                    id INTEGER PRIMARY KEY, inv_id INTEGER NOT NULL, ts TEXT NOT NULL, tipo TEXT NOT NULL,
+                    nome TEXT NOT NULL, versao_antes TEXT NOT NULL DEFAULT '', versao TEXT NOT NULL DEFAULT '',
+                    fabricante TEXT NOT NULL DEFAULT '');
+                CREATE INDEX IF NOT EXISTS ix_pcae_inv ON pc_apps_eventos(inv_id, ts);
+                CREATE INDEX IF NOT EXISTS ix_pcae_ts ON pc_apps_eventos(ts);
                 """
             )
             # migracoes v1 -> v2 -> v3: colunas novas
@@ -208,10 +297,15 @@ class Banco:
                          ("obs", "TEXT NOT NULL DEFAULT ''"), ("filial_id", "INTEGER"),
                          ("tipo", "TEXT NOT NULL DEFAULT ''"), ("principal", "INTEGER NOT NULL DEFAULT 0"),
                          ("alarme", "INTEGER NOT NULL DEFAULT 0"), ("ultimo_perda", "REAL"),
-                         ("ultimo_jitter", "REAL")):
+                         ("ultimo_jitter", "REAL"), ("origem", "TEXT NOT NULL DEFAULT ''")):
                 if c not in col_h:
                     self.con.execute(f"ALTER TABLE hosts ADD COLUMN {c} {t}")
             self.con.execute("CREATE INDEX IF NOT EXISTS ix_hosts_filial ON hosts(filial_id)")
+            # v3.2 -> v3.3: ultima foto do monitoramento (memoria, processos) e impressao da lista de programas
+            col_i = {r[1] for r in self.con.execute("PRAGMA table_info(inventario)")}
+            for c, t in (("mon", "TEXT"), ("mon_ts", "TEXT"), ("apps_hash", "TEXT NOT NULL DEFAULT ''")):
+                if c not in col_i:
+                    self.con.execute(f"ALTER TABLE inventario ADD COLUMN {c} {t}")
             col_p = {r[1] for r in self.con.execute("PRAGMA table_info(pings)")}
             for c, t in (("enviados", "INTEGER"), ("recebidos", "INTEGER"), ("perda", "REAL"), ("jitter", "REAL")):
                 if c not in col_p:
@@ -249,8 +343,9 @@ class Banco:
         with self.lock:
             return self.con.execute(sql, args).lastrowid
 
-    def agregar_dia(self, dia: str, intervalo: int):
+    def agregar_dia(self, dia: str, intervalo: int, intervalo_pcs: int = None):
         """Recalcula o resumo do dia (todos os dispositivos) a partir dos pings."""
+        intervalo_pcs = intervalo_pcs or intervalo
         fim = (date.fromisoformat(dia) + timedelta(days=1)).isoformat()
         with self.lock:
             self.con.execute(
@@ -262,9 +357,10 @@ class Banco:
                        AVG(p.perda), AVG(CASE WHEN p.ok=1 THEN p.jitter END),
                        (SELECT COUNT(*) FROM eventos e WHERE e.host_id=p.host_id AND e.tipo='CAIU'
                          AND e.ts >= ? AND e.ts < ?),
-                       (COUNT(*) - SUM(p.ok)) * ?
-                FROM pings p WHERE p.ts >= ? AND p.ts < ? GROUP BY p.host_id
-                """, (dia, dia, fim, intervalo, dia, fim))
+                       (COUNT(*) - SUM(p.ok)) * (CASE WHEN h.origem='agente' THEN ? ELSE ? END)
+                FROM pings p LEFT JOIN hosts h ON h.id=p.host_id
+                WHERE p.ts >= ? AND p.ts < ? GROUP BY p.host_id
+                """, (dia, dia, fim, intervalo_pcs, intervalo, dia, fim))
 
 
 # ---------------------------------------------------------------- ping
@@ -325,14 +421,14 @@ class Monitor(threading.Thread):
     def recalcular_diario(self):
         dias = [r["d"] for r in self.db.q("SELECT DISTINCT substr(ts,1,10) d FROM pings")]
         for d in dias:
-            self.db.agregar_dia(d, self.cfg.intervalo)
+            self.db.agregar_dia(d, self.cfg.intervalo, self.cfg.intervalo_pcs)
         if dias:
             log.info("Resumo diario recalculado: %d dia(s)", len(dias))
 
     def virada_de_dia(self):
         hoje = date.today().isoformat()
         if hoje != self.dia_atual:
-            self.db.agregar_dia(self.dia_atual, self.cfg.intervalo)
+            self.db.agregar_dia(self.dia_atual, self.cfg.intervalo, self.cfg.intervalo_pcs)
             self.dia_atual = hoje
 
     def limpar_historico(self):
@@ -341,9 +437,13 @@ class Monitor(threading.Thread):
         self.ultima_limpeza = time.monotonic()
         corte = (datetime.now() - timedelta(days=self.cfg.dias_historico)).strftime(FMT)
         self.db.x("DELETE FROM pings WHERE ts < ?", (corte,))
+        self.db.x("DELETE FROM pc_metricas WHERE ts < ?", (corte,))
 
     def rodada(self):
-        hosts = self.db.q("SELECT * FROM hosts WHERE ativo = 1")
+        # PCs do agente (so registro) sao pingados a cada intervalo_pcs; o resto a cada rodada
+        limite = (datetime.now() - timedelta(seconds=self.cfg.intervalo_pcs - self.cfg.intervalo / 2)).strftime(FMT)
+        hosts = self.db.q("SELECT * FROM hosts WHERE ativo = 1 AND (origem <> 'agente' OR ultimo_ping IS NULL "
+                          "OR ultimo_ping <= ?)", (limite,))
         if hosts:
             with ThreadPoolExecutor(max_workers=min(64, len(hosts))) as ex:
                 resultados = list(ex.map(
@@ -351,7 +451,7 @@ class Monitor(threading.Thread):
             ts = agora()
             for h, r in zip(hosts, resultados):
                 self.registrar(h, r, ts)
-            self.db.agregar_dia(ts[:10], self.cfg.intervalo)
+            self.db.agregar_dia(ts[:10], self.cfg.intervalo, self.cfg.intervalo_pcs)
         self.ultima_rodada = agora()
 
     def registrar(self, h, r, ts):
@@ -364,9 +464,10 @@ class Monitor(threading.Thread):
                   "VALUES (?,?,?,?,?,?,?,?)",
                   (h["id"], ts, int(ok), r["ms"], r["enviados"], r["recebidos"], r["perda"], r["jitter"]))
         status_ant = h["status"]
+        registro = h["origem"] == "agente"  # PC do agente: muda o status, mas nao gera queda/retorno
         if ok:
             falhas, primeira, status = 0, None, "OK"
-            if status_ant == "FORA":
+            if status_ant == "FORA" and not registro:
                 ini = datetime.strptime(h["primeira_falha"], FMT)
                 dur = int((datetime.strptime(ts, FMT) - ini).total_seconds())
                 self.db.x("INSERT INTO eventos (host_id, ts, tipo, duracao_s) VALUES (?,?,?,?)",
@@ -376,6 +477,8 @@ class Monitor(threading.Thread):
             falhas = h["falhas"] + 1
             primeira = h["primeira_falha"] if h["falhas"] else ts
             if status_ant == "FORA":
+                status = "FORA"
+            elif falhas >= self.cfg.falhas_para_alerta and registro:
                 status = "FORA"
             elif falhas >= self.cfg.falhas_para_alerta:
                 status = "FORA"
@@ -421,15 +524,19 @@ def dispositivo_publico(h):
                 status=h["status"] if h["ativo"] else "PAUSADO", falhas=h["falhas"],
                 fora_desde=h["primeira_falha"] if h["status"] == "FORA" and h["ativo"] else None,
                 ultimo_ping=h["ultimo_ping"], ultimo_ms=h["ultimo_ms"], perda=h["ultimo_perda"],
-                jitter=h["ultimo_jitter"])
+                jitter=h["ultimo_jitter"], origem=h["origem"] or "")
 
 
 def carregar_filiais(db: Banco):
     filiais = db.q("SELECT * FROM filiais ORDER BY nome COLLATE NOCASE")
     hosts = db.q("SELECT * FROM hosts ORDER BY principal DESC, tipo COLLATE NOCASE, nome COLLATE NOCASE, endereco")
     por_filial = {}
+    inv = {r["host_id"]: r for r in db.q("SELECT id, host_id, hostname, usuario, ultimo_envio, ip_desatualizado "
+                                         "FROM inventario WHERE host_id IS NOT NULL")}
     for h in hosts:
-        por_filial.setdefault(h["filial_id"], []).append(dispositivo_publico(h))
+        d = dispositivo_publico(h)
+        d["agente"] = inv.get(h["id"])
+        por_filial.setdefault(h["filial_id"], []).append(d)
     for f in filiais:
         f["dispositivos"] = por_filial.get(f["id"], [])
         f["principal"] = next((d for d in f["dispositivos"] if d["principal"]), None)
@@ -446,11 +553,11 @@ def calcular_alarmes(filiais):
         p = f["principal"]
         principal_fora = p is not None and p["status"] == "FORA"
         for d in f["dispositivos"]:
-            if d["status"] != "FORA" or not d["alarme"]:
+            if d["status"] != "FORA" or not d["alarme"] or d["origem"] == "agente":
                 continue
             if principal_fora and not d["principal"]:
                 continue
-            outros = sum(1 for x in f["dispositivos"] if x["id"] != d["id"] and x["status"] in ("FORA", "FALHANDO")) \
+            outros = sum(1 for x in f["dispositivos"] if x["id"] != d["id"] and x["origem"] != "agente" and x["status"] in ("FORA", "FALHANDO")) \
                 if d["principal"] else 0
             alarmes.append(dict(chave=f"{d['id']}|{d['fora_desde']}", host_id=d["id"], filial_id=f["id"],
                                 filial=f["nome"], tipo=d["tipo"], nome=d["nome"], endereco=d["endereco"],
@@ -461,7 +568,7 @@ def calcular_alarmes(filiais):
 def dados_status(db: Banco, monitor):
     filiais = carregar_filiais(db)
     return dict(alarmes=calcular_alarmes(filiais), ultima_rodada=monitor.ultima_rodada,
-                fora=sum(1 for f in filiais for d in f["dispositivos"] if d["status"] == "FORA"),
+                fora=sum(1 for f in filiais for d in f["dispositivos"] if d["status"] == "FORA" and d["origem"] != "agente"),
                 agora=agora())
 
 
@@ -490,8 +597,11 @@ def dados_geral(db: Banco, cfg: Config, mes: str):
         c = cal.get(pid, {})
         f["calendario"] = {k: v for k, v in c.items() if ini.isoformat() <= k <= fim.isoformat()}
         f["ult30"] = [dict(dia=d, d=(c.get(d) or {}).get("d")) for d in ult30]
-        f["qtd_ok"] = sum(1 for d in f["dispositivos"] if d["status"] == "OK")
-        f["qtd_ativos"] = sum(1 for d in f["dispositivos"] if d["ativo"])
+        rede = [d for d in f["dispositivos"] if d["origem"] != "agente"]  # PCs do agente sao so registro
+        f["qtd_ok"] = sum(1 for d in rede if d["status"] == "OK")
+        f["qtd_ativos"] = sum(1 for d in rede if d["ativo"])
+        f["qtd_pcs"] = len(f["dispositivos"]) - len(rede)
+        f["pcs_ok"] = sum(1 for d in f["dispositivos"] if d["origem"] == "agente" and d["status"] == "OK")
     eventos = db.q("SELECT e.ts, e.tipo, e.duracao_s, h.id host_id, h.tipo dtipo, h.nome dnome, h.endereco, "
                    "h.principal, f.id filial_id, f.nome filial FROM eventos e JOIN hosts h ON h.id=e.host_id "
                    "LEFT JOIN filiais f ON f.id=h.filial_id ORDER BY e.ts DESC, e.id DESC LIMIT 40")
@@ -745,6 +855,7 @@ class App:
     def __init__(self, cfg, db, monitor):
         self.cfg, self.db, self.monitor = cfg, db, monitor
         self.servidor = None
+        self.impressao = None  # SHA-256 do certificado HTTPS dos agentes
 
 
 def criar_handler(app: App):
@@ -804,6 +915,10 @@ def criar_handler(app: App):
                          pings_por_rodada=app.cfg.pings_por_rodada, falhas_para_alerta=app.cfg.falhas_para_alerta,
                          dias_historico=app.cfg.dias_historico, ultima_rodada=app.monitor.ultima_rodada,
                          duracao_rodada=app.monitor.duracao_rodada, matriz=ler_matriz(app.db))
+                try:
+                    d["saude"] = dados_saude(app.db, app.cfg)["resumo"]
+                except Exception:
+                    log.exception("Erro no resumo da saude dos PCs")
                 return self._json(d)
             if len(p) == 3 and p[:2] == ["api", "filial"]:
                 d = dados_filial(app.db, self._id(p[2]), ler_mes(qs))
@@ -820,6 +935,39 @@ def criar_handler(app: App):
                 d = dados_relatorio(app.db, app.cfg, ler_mes(qs))
                 d["meta"] = app.cfg.meta
                 return self._json(d)
+            if p == ["api", "inventario"]:
+                d = dados_inventario(app.db, qs)
+                d["agente"] = dict(porta=app.cfg.porta_agente, ativo=bool(app.impressao), impressao=app.impressao,
+                                   endereco=endereco_para_agentes(app.cfg, self.headers.get("Host")),
+                                   intervalo_pcs_min=round(app.cfg.intervalo_pcs / 60, 1),
+                                   versao_publicada=versao_publicada(), atualizar=app.cfg.atualizar_agentes)
+                return self._json(d)
+            if p == ["api", "saude"]:
+                return self._json(dados_saude(app.db, app.cfg))
+            if len(p) == 3 and p[:2] == ["api", "saude"]:
+                d = dados_saude_pc(app.db, app.cfg, self._id(p[2]), qs)
+                if d is None:
+                    return self._json({"erro": "PC nao encontrado"}, 404)
+                return self._json(d)
+            if p == ["api", "programas"]:
+                return self._json(buscar_programas(app.db, (qs.get("q") or [""])[0]))
+            if u.path == "/saude_pcs.csv":
+                return self._resp(200, csv_saude(dados_saude(app.db, app.cfg)), "text/csv; charset=utf-8",
+                                  {"Content-Disposition": f'attachment; filename="saude_pcs_{date.today()}.csv"'})
+            if u.path == "/programas.csv":
+                iid = (qs.get("id") or [""])[0]
+                return self._resp(200, csv_programas(app.db, int(iid) if iid.isdigit() else None),
+                                  "text/csv; charset=utf-8",
+                                  {"Content-Disposition": f'attachment; filename="programas_{iid or "todos"}_{date.today()}.csv"'})
+            if u.path == "/inventario.csv":
+                return self._resp(200, csv_inventario(dados_inventario(app.db, {})), "text/csv; charset=utf-8",
+                                  {"Content-Disposition": f'attachment; filename="inventario_pcs_{date.today()}.csv"'})
+            if len(p) == 2 and p[0] == "agente" and p[1] in ("instalar_agente.bat", "desinstalar_agente.bat"):
+                if p[1].startswith("instalar") and not app.impressao:
+                    return self._json({"erro": "porta dos agentes desligada ou com erro (veja monitor.log)"}, 503)
+                corpo = gerar_agente(app, self.headers.get("Host"), p[1].split("_")[0])
+                return self._resp(200, corpo, "application/octet-stream",
+                                  {"Content-Disposition": f'attachment; filename="{p[1]}"'})
             if u.path == "/relatorio.csv":
                 mes = ler_mes(qs)
                 return self._resp(200, csv_relatorio(dados_relatorio(app.db, app.cfg, mes), app.cfg.meta),
@@ -858,6 +1006,27 @@ def criar_handler(app: App):
                     f = validar_filial(dados, parcial=True)
                     if f:
                         app.db.x(f"UPDATE filiais SET {', '.join(k + '=?' for k in f)} WHERE id=?", (*f.values(), fid))
+                    return self._json({"ok": True})
+                # inventario
+                if p == ["api", "gateways"]:
+                    gw, fid = _ipv4(dados.get("gateway")), int(dados.get("filial_id") or 0)
+                    if not gw:
+                        return self._json({"erro": "Gateway invalido."}, 400)
+                    if not app.db.q("SELECT 1 FROM filiais WHERE id=?", (fid,)):
+                        return self._json({"erro": "filial nao encontrada"}, 404)
+                    return self._json({"ok": True, "pcs": vincular_gateway(app.db, gw, fid)})
+                if p == ["api", "inventario", "chave"]:
+                    chave_agente(app.db, nova=True)
+                    return self._json({"ok": True})
+                if len(p) == 4 and p[:2] == ["api", "inventario"] and p[3] == "desinstalar":
+                    r = app.db.q("SELECT instalacao, hostname FROM inventario WHERE id=?", (self._id(p[2]),))
+                    if not r:
+                        return self._json({"erro": "PC nao encontrado"}, 404)
+                    cancelar = bool(dados.get("cancelar"))
+                    app.db.x("UPDATE inventario SET desinstalar=? WHERE id=?",
+                             ("" if cancelar else r[0]["instalacao"] or "?", self._id(p[2])))
+                    log.info("Inventario: desinstalacao do agente de %s %s", r[0]["hostname"],
+                             "cancelada" if cancelar else "pedida")
                     return self._json({"ok": True})
                 # localizacao da matriz (centro do mapa)
                 if p == ["api", "matriz"]:
@@ -942,16 +1111,911 @@ def criar_handler(app: App):
                     nome = app.db.q("SELECT nome FROM filiais WHERE id=?", (i,))
                     app.db.x("DELETE FROM filiais WHERE id=?", (i,))
                     log.info("Filial removida: %s (%d dispositivos)", nome[0]["nome"] if nome else i, len(hids))
+                    app.db.x("DELETE FROM gateways WHERE filial_id=?", (i,))
                 else:
                     hids = [i]
                 for hid in hids:
                     for t in ("pings", "eventos", "diario"):
                         app.db.x(f"DELETE FROM {t} WHERE host_id=?", (hid,))
+                    app.db.x("UPDATE inventario SET host_id=NULL WHERE host_id=?", (hid,))
                     app.db.x("DELETE FROM hosts WHERE id=?", (hid,))
+                return self._json({"ok": True})
+            if len(p) == 3 and p[:2] == ["api", "inventario"] and p[2].isdigit():
+                for t in TABELAS_PC:
+                    app.db.x(f"DELETE FROM {t} WHERE inv_id=?", (int(p[2]),))
+                app.db.x("DELETE FROM inventario WHERE id=?", (int(p[2]),))
+                return self._json({"ok": True})
+            if len(p) == 3 and p[:2] == ["api", "gateways"]:
+                app.db.x("DELETE FROM gateways WHERE gateway=?", (p[2],))
                 return self._json({"ok": True})
             self._json({"erro": "nao encontrado"}, 404)
 
     return H
+
+
+# ---------------------------------------------------------------- certificado HTTPS dos agentes
+# O Python padrao nao gera certificado; isto cria um auto-assinado (RSA 2048, SHA-256) so com a
+# biblioteca padrao. Os agentes nao confiam em autoridade nenhuma: conferem a impressao digital
+# (SHA-256) deste certificado, que vai dentro do instalador.
+_PRIMOS_PEQ = [p for p in range(3, 2000, 2) if all(p % q for q in range(3, int(p ** .5) + 1, 2))]
+
+
+def _provavel_primo(n, rodadas=40):
+    if any(n % p == 0 for p in _PRIMOS_PEQ):
+        return n in _PRIMOS_PEQ
+    d, s = n - 1, 0
+    while d % 2 == 0:
+        d //= 2
+        s += 1
+    for _ in range(rodadas):
+        a = secrets.randbelow(n - 3) + 2
+        x = pow(a, d, n)
+        if x in (1, n - 1):
+            continue
+        for _ in range(s - 1):
+            x = pow(x, 2, n)
+            if x == n - 1:
+                break
+        else:
+            return False
+    return True
+
+
+def _primo(bits):
+    while True:
+        n = secrets.randbits(bits) | (3 << (bits - 2)) | 1
+        if _provavel_primo(n):
+            return n
+
+
+def _der(tag, v: bytes):
+    n = len(v)
+    if n < 128:
+        return bytes([tag, n]) + v
+    b = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    return bytes([tag, 0x80 | len(b)]) + b + v
+
+
+def _int(x):
+    return _der(0x02, x.to_bytes(x.bit_length() // 8 + 1, "big"))
+
+
+def _seq(*partes):
+    return _der(0x30, b"".join(partes))
+
+
+def _oid(s):
+    n = [int(x) for x in s.split(".")]
+    out = bytes([40 * n[0] + n[1]])
+    for v in n[2:]:
+        grupo = [v & 0x7F]
+        v >>= 7
+        while v:
+            grupo.append(0x80 | (v & 0x7F))
+            v >>= 7
+        out += bytes(reversed(grupo))
+    return _der(0x06, out)
+
+
+def _tempo(d: datetime):
+    if d.year < 2050:
+        return _der(0x17, d.strftime("%y%m%d%H%M%SZ").encode())
+    return _der(0x18, d.strftime("%Y%m%d%H%M%SZ").encode())
+
+
+def _pem(rotulo, der):
+    b = base64.b64encode(der).decode()
+    return (f"-----BEGIN {rotulo}-----\n" + "\n".join(b[i:i + 64] for i in range(0, len(b), 64))
+            + f"\n-----END {rotulo}-----\n")
+
+
+def gerar_certificado(arq_cert: Path, arq_chave: Path, nomes=()):
+    """Cria chave RSA 2048 + certificado auto-assinado valido por 20 anos. Devolve a impressao SHA-256."""
+    e = 65537
+    while True:
+        p, q = _primo(1024), _primo(1024)
+        fi = (p - 1) * (q - 1)
+        if p != q and fi % e:
+            break
+    n, d = p * q, pow(e, -1, fi)
+    chave = _seq(_int(0), _int(n), _int(e), _int(d), _int(p), _int(q), _int(d % (p - 1)), _int(d % (q - 1)),
+                 _int(pow(q, -1, p)))
+    sha256rsa = _seq(_oid("1.2.840.113549.1.1.11"), b"\x05\x00")
+    nome = _seq(_der(0x31, _seq(_oid("2.5.4.3"), _der(0x0C, "Monitor de Filiais - agentes".encode()))))
+    agora_utc = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+    validade = _seq(_tempo(agora_utc - timedelta(days=1)), _tempo(agora_utc + timedelta(days=365 * 20)))
+    chave_pub = _seq(_seq(_oid("1.2.840.113549.1.1.1"), b"\x05\x00"), _der(0x03, b"\x00" + _seq(_int(n), _int(e))))
+    alt = b""
+    for x in nomes:
+        try:
+            alt += _der(0x87, ipaddress.ip_address(x).packed)
+        except ValueError:
+            if x:
+                alt += _der(0x82, x.encode("ascii", "ignore"))
+    exts = [_seq(_oid("2.5.29.19"), _der(0x04, _seq()))]  # basicConstraints: nao e autoridade
+    if alt:
+        exts.append(_seq(_oid("2.5.29.17"), _der(0x04, _der(0x30, alt))))  # subjectAltName
+    tbs = _seq(_der(0xA0, _int(2)), _int(secrets.randbits(63) | 1), sha256rsa, nome, validade, nome, chave_pub,
+               _der(0xA3, _seq(*exts)))
+    k = (n.bit_length() + 7) // 8
+    info = bytes.fromhex("3031300d060960864801650304020105000420") + hashlib.sha256(tbs).digest()
+    em = b"\x00\x01" + b"\xff" * (k - len(info) - 3) + b"\x00" + info
+    assinatura = pow(int.from_bytes(em, "big"), d, n).to_bytes(k, "big")
+    cert = _seq(tbs, sha256rsa, _der(0x03, b"\x00" + assinatura))
+    arq_chave.write_text(_pem("RSA PRIVATE KEY", chave), encoding="ascii")
+    arq_cert.write_text(_pem("CERTIFICATE", cert), encoding="ascii")
+    return hashlib.sha256(cert).hexdigest().upper()
+
+
+def impressao_certificado(arq_cert: Path):
+    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(arq_cert.read_text(encoding="ascii"))).hexdigest().upper()
+
+
+# ---------------------------------------------------------------- inventario (agente dos PCs)
+# O agente de cada PC manda os dados por HTTPS (porta_agente). O gateway padrao do PC diz a filial:
+# tabela gateways (vinculo manual) ou o IP do roteador principal da filial. Gateway desconhecido fica
+# em "Gateways sem filial" ate alguem vincular. O PC vira um dispositivo tipo PC (origem='agente'):
+# e pingado a cada intervalo_pcs, mas nunca toca alarme, nao gera queda/retorno e nao entra em
+# disponibilidade nem nos contadores de "sem ping". So registro.
+RE_MAQUINA = re.compile(r"^[A-Za-z0-9:._-]{4,90}$")
+CAMPOS_INV_TXT = ("instalacao", "agente_versao", "hostname", "dominio", "usuario", "so", "versao", "build",
+                  "arquitetura", "fabricante", "modelo", "serie", "uuid", "cpu", "ip", "mascara", "gateway", "mac",
+                  "atualizacao")
+CAMPOS_INV_NUM = ("nucleos", "threads", "ram_gb")
+TIPO_PC = "PC"
+
+
+def _ipv4(v):
+    try:
+        return str(ipaddress.IPv4Address(str(v or "").strip()))
+    except ValueError:
+        return ""
+
+
+def validar_inventario(d):
+    if not isinstance(d, dict):
+        raise ValueError("corpo invalido")
+    maq = str(d.get("maquina") or "").strip()
+    if not RE_MAQUINA.match(maq):
+        raise ValueError("identificador da maquina invalido")
+    r = {"maquina": maq}
+    for k in CAMPOS_INV_TXT:
+        r[k] = str(d.get(k) if d.get(k) is not None else "").strip()[:200]
+    for k in CAMPOS_INV_NUM:
+        try:
+            r[k] = round(float(d.get(k)), 1) if d.get(k) not in (None, "") else None
+        except (TypeError, ValueError):
+            r[k] = None
+    r["ip"], r["gateway"] = _ipv4(r["ip"]), _ipv4(r["gateway"])
+    r["mascara"] = _ipv4(r["mascara"])
+    dns = d.get("dns") or []
+    r["dns"] = [_ipv4(x) or str(x)[:60] for x in (dns if isinstance(dns, list) else [dns])][:8]
+    discos = []
+    for x in (d.get("discos") or [])[:16] if isinstance(d.get("discos"), list) else []:
+        if isinstance(x, dict):
+            try:
+                gb = round(float(x.get("tamanho_gb") or 0))
+            except (TypeError, ValueError):
+                gb = 0
+            discos.append({"modelo": str(x.get("modelo") or "")[:120], "tamanho_gb": gb,
+                           "tipo": str(x.get("tipo") or "")[:20], "interface": str(x.get("interface") or "")[:20]})
+    r["discos"] = discos
+    return r
+
+
+def _filial_do_gateway(con, gw):
+    if not gw:
+        return None
+    x = con.execute("SELECT g.filial_id FROM gateways g JOIN filiais f ON f.id=g.filial_id WHERE g.gateway=?",
+                    (gw,)).fetchone()
+    if x:
+        return x[0]
+    x = con.execute("SELECT filial_id FROM hosts WHERE principal=1 AND endereco=? AND filial_id IS NOT NULL",
+                    (gw,)).fetchone()
+    return x[0] if x else None
+
+
+def _liberar_ip(con, ip, dono_id):
+    """O IP esta com outro dispositivo. Se o outro e um PC do agente (o DHCP deu o IP dele para este),
+    o outro passa a ser pingado pelo nome e fica marcado 'IP desatualizado'. Cadastro manual nao e mexido."""
+    outro = con.execute("SELECT h.id, i.id inv_id, i.hostname FROM hosts h LEFT JOIN inventario i ON i.host_id=h.id "
+                        "WHERE h.endereco=? AND h.id<>?", (ip, dono_id or -1)).fetchone()
+    if not outro:
+        return True
+    if outro["inv_id"] is None:
+        return False
+    novo = (outro["hostname"] or "").lower()
+    if novo and RE_ENDERECO.match(novo) and not con.execute("SELECT 1 FROM hosts WHERE endereco=?", (novo,)).fetchone():
+        con.execute("UPDATE hosts SET endereco=?, status='NOVO', falhas=0, primeira_falha=NULL WHERE id=?",
+                    (novo, outro["id"]))
+    else:
+        con.execute("UPDATE hosts SET endereco=?, ativo=0 WHERE id=?", (f"sem-ip-{outro['id']}", outro["id"]))
+    con.execute("UPDATE inventario SET ip_desatualizado=1 WHERE id=?", (outro["inv_id"],))
+    log.info("Inventario: IP %s passou para outro PC; %s ficou com IP desatualizado", ip, outro["hostname"])
+    return True
+
+
+def receber_inventario(db, d, ip_origem, reprocessar=False):
+    """Grava o que o agente mandou. Devolve a resposta para o agente."""
+    ts = agora()
+    dados_json = json.dumps(d, sort_keys=True, ensure_ascii=False)
+    with db.lock:
+        con = db.con
+        try:
+            con.execute("BEGIN")
+            inv = con.execute("SELECT * FROM inventario WHERE maquina=?", (d["maquina"],)).fetchone()
+            host = None
+            if inv and inv["host_id"]:
+                host = con.execute("SELECT * FROM hosts WHERE id=?", (inv["host_id"],)).fetchone()
+            fid = _filial_do_gateway(con, d["gateway"])
+            ip, nome_pc = d["ip"], d["hostname"] or d["ip"]
+            if host is None and fid is not None and ip:
+                h = con.execute("SELECT h.*, (SELECT COUNT(*) FROM inventario i WHERE i.host_id=h.id) n "
+                                "FROM hosts h WHERE h.endereco=?", (ip,)).fetchone()
+                if h is not None and not h["n"] and h["filial_id"] is not None:
+                    host = h  # ja estava cadastrado a mao com esse IP: o agente assume (mantem nome, tipo e historico)
+                    log.info("Inventario: %s assumiu o dispositivo ja cadastrado %s", nome_pc, ip)
+                else:
+                    if h is not None:
+                        _liberar_ip(con, ip, None)
+                    cur = con.execute("INSERT INTO hosts (endereco, nome, tipo, filial_id, principal, alarme, origem, "
+                                      "criado_em) VALUES (?,?,?,?,0,0,'agente',?)", (ip, nome_pc[:120], TIPO_PC, fid, ts))
+                    host = con.execute("SELECT * FROM hosts WHERE id=?", (cur.lastrowid,)).fetchone()
+                    log.info("Inventario: PC novo %s (%s) na filial %s", nome_pc, ip, fid)
+            elif host is not None:
+                mud = {}
+                if ip and host["endereco"] != ip:
+                    if _liberar_ip(con, ip, host["id"]):
+                        mud.update(endereco=ip, status="NOVO", falhas=0, primeira_falha=None)
+                    else:
+                        log.warning("Inventario: %s mudou para %s, mas esse IP esta cadastrado a mao em outro "
+                                    "dispositivo; mantido %s", nome_pc, ip, host["endereco"])
+                if fid is not None and fid != host["filial_id"] and not host["principal"]:
+                    mud["filial_id"] = fid
+                if (host["origem"] == "agente" and inv and d["hostname"] and host["nome"] == inv["hostname"]
+                        and d["hostname"] != inv["hostname"]):
+                    mud["nome"] = d["hostname"][:120]
+                if mud:
+                    con.execute(f"UPDATE hosts SET {', '.join(k + '=?' for k in mud)} WHERE id=?",
+                                (*mud.values(), host["id"]))
+                    host = con.execute("SELECT * FROM hosts WHERE id=?", (host["id"],)).fetchone()
+            ip_desat = int(bool(host is not None and ip and host["endereco"] != ip))
+            hid = host["id"] if host is not None else None
+            if inv:
+                mudou = inv["dados"] != dados_json
+                con.execute("UPDATE inventario SET host_id=?, dados=?, hostname=?, usuario=?, ip=?, gateway=?, "
+                            "instalacao=?, ip_desatualizado=?, ultima_mudanca=?, ultimo_envio=?, origem_ip=? WHERE id=?",
+                            (hid, dados_json, d["hostname"], d["usuario"], ip, d["gateway"], d["instalacao"], ip_desat,
+                             ts if mudou else inv["ultima_mudanca"], inv["ultimo_envio"] if reprocessar else ts,
+                             inv["origem_ip"] if reprocessar else ip_origem, inv["id"]))
+                inv_id = inv["id"]
+            else:
+                cur = con.execute("INSERT INTO inventario (maquina, host_id, dados, hostname, usuario, ip, gateway, "
+                                  "instalacao, ip_desatualizado, primeiro_envio, ultima_mudanca, ultimo_envio, origem_ip) "
+                                  "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                  (d["maquina"], hid, dados_json, d["hostname"], d["usuario"], ip, d["gateway"],
+                                   d["instalacao"], ip_desat, ts, ts, ts, ip_origem))
+                inv_id = cur.lastrowid
+            desinst = inv is not None and inv["desinstalar"] and inv["desinstalar"] == d["instalacao"]
+            filial = con.execute("SELECT nome FROM filiais WHERE id=?", (fid,)).fetchone() if fid else None
+            con.execute("COMMIT")
+        except Exception:
+            con.execute("ROLLBACK")
+            raise
+    if desinst and not reprocessar:
+        log.info("Inventario: pedido de desinstalacao entregue ao agente de %s", d["hostname"])
+    return {"ok": True, "id": inv_id, "filial": filial[0] if filial else None,
+            "gateway_conhecido": fid is not None, "acao": "desinstalar" if desinst else None}
+
+
+def vincular_gateway(db, gw, fid):
+    db.x("INSERT OR REPLACE INTO gateways (gateway, filial_id) VALUES (?,?)", (gw, fid))
+    n = 0
+    for r in db.q("SELECT dados, origem_ip FROM inventario WHERE gateway=?", (gw,)):
+        try:
+            receber_inventario(db, json.loads(r["dados"]), r["origem_ip"], reprocessar=True)
+            n += 1
+        except Exception:
+            log.exception("Inventario: erro ao reprocessar PC do gateway %s", gw)
+    log.info("Gateway %s vinculado a filial %s (%d PC(s))", gw, fid, n)
+    return n
+
+
+def dados_inventario(db, qs):
+    filtro, args = [], []
+    for k, col in (("host_id", "i.host_id"), ("filial_id", "h.filial_id")):
+        v = (qs.get(k) or [""])[0]
+        if v.isdigit():
+            filtro.append(col + "=?")
+            args.append(int(v))
+    sql = ("SELECT i.*, h.filial_id, h.status, h.ativo, h.endereco, h.ultimo_ms, h.origem, f.nome filial "
+           "FROM inventario i LEFT JOIN hosts h ON h.id=i.host_id LEFT JOIN filiais f ON f.id=h.filial_id "
+           + ("WHERE " + " AND ".join(filtro) if filtro else "") + " ORDER BY i.hostname COLLATE NOCASE")
+    itens = []
+    for r in db.q(sql, args):
+        r["dados"] = json.loads(r["dados"])
+        r.pop("mon", None)
+        r["status"] = (r["status"] if r["ativo"] else "PAUSADO") if r["host_id"] else None
+        r["desinstalar"] = bool(r["desinstalar"])
+        itens.append(r)
+    vinc = db.q("SELECT g.gateway, g.filial_id, f.nome filial FROM gateways g JOIN filiais f ON f.id=g.filial_id "
+                "ORDER BY f.nome COLLATE NOCASE, g.gateway")
+    pend = {}
+    for r in itens:
+        if r["host_id"] is None:
+            p = pend.setdefault(r["gateway"] or "(sem gateway)", {"gateway": r["gateway"], "pcs": 0, "nomes": []})
+            p["pcs"] += 1
+            if len(p["nomes"]) < 6:
+                p["nomes"].append(r["hostname"])
+    return {"itens": itens, "pendentes": sorted(pend.values(), key=lambda x: -x["pcs"]), "gateways": vinc}
+
+
+def csv_inventario(inv):
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(["PC", "Usuario", "Filial", "IP", "Mascara", "Gateway", "MAC", "DNS", "Windows", "Versao", "Build",
+                "Arquitetura", "Fabricante", "Modelo", "Serie", "Processador", "RAM (GB)", "Discos", "Primeiro envio",
+                "Ultimo envio", "Versao do agente"])
+    for r in inv["itens"]:
+        x = r["dados"]
+        w.writerow([r["hostname"], r["usuario"], r["filial"] or "(gateway sem filial)", r["ip"], x.get("mascara"),
+                    r["gateway"], x.get("mac"), ", ".join(x.get("dns") or []), x.get("so"), x.get("versao"),
+                    x.get("build"), x.get("arquitetura"), x.get("fabricante"), x.get("modelo"), x.get("serie"),
+                    x.get("cpu"), num_br(x.get("ram_gb"), 1),
+                    " + ".join(f"{dk.get('modelo')} {dk.get('tamanho_gb')} GB {dk.get('tipo') or ''}".strip()
+                               for dk in x.get("discos") or []),
+                    r["primeiro_envio"], r["ultimo_envio"], x.get("agente_versao")])
+    return ("﻿" + buf.getvalue()).encode("utf-8")
+
+
+def chave_agente(db, nova=False):
+    r = db.q("SELECT valor FROM estado WHERE chave='chave_agente'")
+    if r and not nova:
+        return r[0]["valor"]
+    v = secrets.token_urlsafe(24)
+    db.x("INSERT OR REPLACE INTO estado (chave, valor) VALUES ('chave_agente', ?)", (v,))
+    if nova:
+        log.warning("Chave dos agentes trocada: agentes instalados com a chave antiga param de enviar ate reinstalar")
+    return v
+
+
+def endereco_para_agentes(cfg, host_header):
+    if cfg.endereco_agentes:
+        return cfg.endereco_agentes
+    h = (host_header or "").strip()
+    if h.startswith("["):
+        h = h[1:h.find("]")]
+    else:
+        h = h.rsplit(":", 1)[0] if h.count(":") == 1 else h
+    if h and h.lower() not in ("localhost", "127.0.0.1", "::1"):
+        return h
+    return socket.gethostname()
+
+
+def _preencher(app, txt, servidor, gerado):
+    for k, v in (("__SERVIDOR__", servidor), ("__CHAVE__", chave_agente(app.db)),
+                 ("__PINO__", app.impressao or ""), ("__GERADO__", gerado)):
+        txt = txt.replace(k, v)
+    return txt
+
+
+def gerar_agente(app, host_header, qual):
+    """Monta o .bat do agente (instalar ou desinstalar) com servidor, chave e impressao do certificado."""
+    pasta = PASTA_PROGRAMA / "agente"
+    if qual == "desinstalar":
+        txt = (pasta / "desinstalar_agente.bat").read_text(encoding="utf-8")
+    else:
+        end = endereco_para_agentes(app.cfg, host_header)
+        servidor = f"https://{'[' + end + ']' if ':' in end else end}:{app.cfg.porta_agente}"
+        bat = _preencher(app, (pasta / "instalar_agente.bat").read_text(encoding="utf-8"), servidor, agora())
+        ps1 = _preencher(app, (pasta / "agente.ps1").read_text(encoding="utf-8"), servidor, agora())
+        txt = bat.rstrip() + "\n#AGENTE_PS1#\n" + ps1
+    txt = txt.replace("\r\n", "\n").replace("\n", "\r\n")
+    return txt.encode("ascii", "replace")
+
+
+RE_VERSAO_AGENTE = re.compile(r"^\$AgenteVersao = '([0-9][0-9.]{0,15})'", re.M)
+RE_SERVIDOR_AGENTE = re.compile(r"^https://[A-Za-z0-9.\-]{1,253}(:\d{1,5})?$|^https://\[[0-9A-Fa-f:.]{2,45}\](:\d{1,5})?$")
+
+
+def versao_publicada():
+    """Versao do agente\\agente.ps1 desta pasta (a que os PCs devem ter). None se o arquivo nao tem versao."""
+    try:
+        m = RE_VERSAO_AGENTE.search((PASTA_PROGRAMA / "agente" / "agente.ps1").read_text(encoding="utf-8"))
+    except OSError:
+        return None
+    return m.group(1) if m else None
+
+
+def pacote_atualizacao(app, servidor):
+    """Script do agente para a atualizacao automatica, com o MESMO servidor/chave/certificado que o PC usa.
+    Sempre os mesmos bytes para o mesmo PC (o SHA-256 anunciado tem que bater com o baixado)."""
+    ps1 = (PASTA_PROGRAMA / "agente" / "agente.ps1").read_text(encoding="utf-8")
+    m = RE_VERSAO_AGENTE.search(ps1)
+    if not m or not app.impressao:
+        return None
+    ps1 = _preencher(app, ps1, servidor, f"atualizacao automatica para a versao {m.group(1)}")
+    corpo = b"\xef\xbb\xbf" + ps1.replace("\r\n", "\n").replace("\n", "\r\n").encode("ascii", "replace")
+    return dict(versao=m.group(1), sha256=hashlib.sha256(corpo).hexdigest().upper(), tamanho=len(corpo), corpo=corpo)
+
+
+def servidor_do_agente(handler):
+    """Endereco que o PC usa para falar com este servidor (vai igual dentro do script atualizado)."""
+    s = (handler.headers.get("X-Agente-Servidor") or "").strip()
+    if RE_SERVIDOR_AGENTE.match(s):
+        return s
+    return "https://" + (handler.headers.get("Host") or "").strip()
+
+
+# ---------------------------------------------------------------- monitoramento dos PCs (v3.3)
+TABELAS_PC = ("pc_volumes", "pc_volumes_dia", "pc_metricas", "pc_ram_dia", "pc_apps", "pc_apps_eventos")
+RE_DATA = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _num(v, lo=0.0, hi=1e9):
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if lo <= x <= hi else None
+
+
+def _txt(v, n):
+    return str(v if v is not None else "").strip()[:n]
+
+
+def validar_monitoramento(d):
+    """Parte 'monitoramento' do envio do agente 1.1 (None no agente 1.0)."""
+    m = d.get("monitoramento") if isinstance(d, dict) else None
+    if not isinstance(m, dict):
+        return None
+    vols = []
+    for v in m.get("volumes") if isinstance(m.get("volumes"), list) else []:
+        if not isinstance(v, dict) or len(vols) >= 26:
+            continue
+        letra = _txt(v.get("letra"), 3).upper()
+        tot, liv = _num(v.get("total_gb"), 0, 1e6), _num(v.get("livre_gb"), 0, 1e6)
+        if not re.match(r"^[A-Z]:$", letra) or not tot or liv is None or any(x["letra"] == letra for x in vols):
+            continue
+        tipo = _txt(v.get("tipo"), 10).upper()
+        vols.append(dict(letra=letra, rotulo=_txt(v.get("rotulo"), 60), sistema=_txt(v.get("sistema"), 20),
+                         tipo=tipo if tipo in ("SSD", "HDD") else "", modelo=_txt(v.get("modelo"), 120),
+                         barramento=_txt(v.get("barramento"), 20), total_gb=round(tot, 2),
+                         livre_gb=round(min(liv, tot), 2)))
+    mem, ram = m.get("memoria"), None
+    if isinstance(mem, dict):
+        t, livre = _num(mem.get("total_mb"), 1, 1e8), _num(mem.get("livre_mb"), 0, 1e8)
+        if t and livre is not None:
+            ram = dict(total_mb=round(t), livre_mb=round(min(livre, t)))
+    procs = []
+    for x in m.get("processos") if isinstance(m.get("processos"), list) else []:
+        if isinstance(x, dict) and _txt(x.get("nome"), 80) and len(procs) < 30:
+            procs.append(dict(nome=_txt(x.get("nome"), 80), descricao=_txt(x.get("descricao"), 120),
+                              qtd=int(_num(x.get("qtd"), 0, 1e6) or 1), ram_mb=round(_num(x.get("ram_mb"), 0, 1e8) or 0)))
+    procs.sort(key=lambda x: -x["ram_mb"])
+    apps = None
+    if isinstance(m.get("apps"), list):
+        apps, vistos = [], set()
+        for a in m["apps"][:5000]:
+            if not isinstance(a, dict) or not _txt(a.get("nome"), 200):
+                continue
+            x = dict(nome=_txt(a.get("nome"), 200), versao=_txt(a.get("versao"), 80),
+                     fabricante=_txt(a.get("fabricante"), 120), instalado_em=_txt(a.get("instalado_em"), 10),
+                     escopo="usuario" if a.get("escopo") == "usuario" else "maquina")
+            if not RE_DATA.match(x["instalado_em"]):
+                x["instalado_em"] = ""
+            x["chave"] = (x["nome"] + "|" + x["versao"]).lower()
+            if x["chave"] not in vistos:
+                vistos.add(x["chave"])
+                apps.append(x)
+    return dict(volumes=vols, memoria=ram, processos=procs, apps=apps,
+                apps_hash=_txt(m.get("apps_hash"), 64), apps_qtd=int(_num(m.get("apps_qtd"), 0, 1e6) or 0))
+
+
+def _diferenca_apps(antigos, novos):
+    """Compara a lista guardada com a nova: instalados, removidos e atualizados (mesmo nome, outra versao)."""
+    sairam = {k: v for k, v in antigos.items() if k not in novos}
+    entraram = {k: v for k, v in novos.items() if k not in antigos}
+    eventos = []
+    por_nome = {}
+    for k, v in sairam.items():
+        por_nome.setdefault(v["nome"].lower(), []).append(v)
+    for k, v in sorted(entraram.items()):
+        velhos = por_nome.get(v["nome"].lower())
+        if velhos:
+            antes = velhos.pop(0)
+            eventos.append(("atualizado", v["nome"], antes["versao"], v["versao"], v["fabricante"]))
+        else:
+            eventos.append(("instalado", v["nome"], "", v["versao"], v["fabricante"]))
+    for lista in por_nome.values():
+        for v in lista:
+            eventos.append(("removido", v["nome"], v["versao"], "", v["fabricante"]))
+    return sairam, entraram, eventos
+
+
+def gravar_monitoramento(db, inv_id, m, ts=None):
+    """Grava disco, memoria, processos e programas de um envio. Devolve True quando o servidor
+    precisa da lista completa de programas (o agente manda no proximo envio)."""
+    ts = ts or agora()
+    dia = ts[:10]
+    pedir = False
+    ram_pct = None
+    if m["memoria"]:
+        r = m["memoria"]
+        ram_pct = round(100.0 * (r["total_mb"] - r["livre_mb"]) / r["total_mb"], 1)
+    disco_pct = max((round(100.0 * (v["total_gb"] - v["livre_gb"]) / v["total_gb"], 1) for v in m["volumes"]),
+                    default=None)
+    with db.lock:
+        con = db.con
+        try:
+            con.execute("BEGIN")
+            inv = con.execute("SELECT apps_hash, mon FROM inventario WHERE id=?", (inv_id,)).fetchone()
+            con.execute("DELETE FROM pc_volumes WHERE inv_id=?", (inv_id,))
+            for v in m["volumes"]:
+                usado = round(v["total_gb"] - v["livre_gb"], 2)
+                con.execute("INSERT INTO pc_volumes (inv_id, letra, rotulo, sistema, tipo, modelo, barramento, "
+                            "total_gb, livre_gb, atualizado) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                            (inv_id, v["letra"], v["rotulo"], v["sistema"], v["tipo"], v["modelo"], v["barramento"],
+                             v["total_gb"], v["livre_gb"], ts))
+                con.execute("INSERT INTO pc_volumes_dia (inv_id, letra, dia, total_gb, usado_gb, usado_max_gb) "
+                            "VALUES (?,?,?,?,?,?) ON CONFLICT (inv_id, letra, dia) DO UPDATE SET "
+                            "total_gb=excluded.total_gb, usado_gb=excluded.usado_gb, "
+                            "usado_max_gb=MAX(pc_volumes_dia.usado_max_gb, excluded.usado_gb)",
+                            (inv_id, v["letra"], dia, v["total_gb"], usado, usado))
+            con.execute("INSERT OR REPLACE INTO pc_metricas (inv_id, ts, ram_pct, disco_pct) VALUES (?,?,?,?)",
+                        (inv_id, ts, ram_pct, disco_pct))
+            if ram_pct is not None:
+                con.execute("INSERT INTO pc_ram_dia (inv_id, dia, soma, n, max_pct) VALUES (?,?,?,1,?) "
+                            "ON CONFLICT (inv_id, dia) DO UPDATE SET soma=soma+excluded.soma, n=n+1, "
+                            "max_pct=MAX(pc_ram_dia.max_pct, excluded.max_pct)", (inv_id, dia, ram_pct, ram_pct))
+            apps_qtd = m["apps_qtd"]
+            if m["apps"] is not None:
+                antigos = {r["chave"]: dict(r) for r in con.execute(
+                    "SELECT chave, nome, versao, fabricante FROM pc_apps WHERE inv_id=?", (inv_id,))}
+                novos = {a["chave"]: a for a in m["apps"]}
+                sairam, entraram, eventos = _diferenca_apps(antigos, novos)
+                for k in sairam:
+                    con.execute("DELETE FROM pc_apps WHERE inv_id=? AND chave=?", (inv_id, k))
+                for a in novos.values():
+                    con.execute("INSERT INTO pc_apps (inv_id, chave, nome, versao, fabricante, instalado_em, escopo, "
+                                "visto_desde) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (inv_id, chave) DO UPDATE SET "
+                                "nome=excluded.nome, fabricante=excluded.fabricante, "
+                                "instalado_em=excluded.instalado_em, escopo=excluded.escopo",
+                                (inv_id, a["chave"], a["nome"], a["versao"], a["fabricante"], a["instalado_em"],
+                                 a["escopo"], ts))
+                if antigos:  # a primeira lista de cada PC e a base: nao vira centenas de "instalado"
+                    for tipo, nome, va, vn, fab in eventos:
+                        con.execute("INSERT INTO pc_apps_eventos (inv_id, ts, tipo, nome, versao_antes, versao, "
+                                    "fabricante) VALUES (?,?,?,?,?,?,?)", (inv_id, ts, tipo, nome, va, vn, fab))
+                con.execute("UPDATE inventario SET apps_hash=? WHERE id=?", (m["apps_hash"], inv_id))
+                apps_qtd = len(novos)
+            elif m["apps_hash"] and inv is not None and m["apps_hash"] != inv["apps_hash"]:
+                pedir = True
+            foto = dict(memoria=m["memoria"], ram_pct=ram_pct, processos=m["processos"], apps_qtd=apps_qtd)
+            con.execute("UPDATE inventario SET mon=?, mon_ts=? WHERE id=?",
+                        (json.dumps(foto, ensure_ascii=False), ts, inv_id))
+            con.execute("COMMIT")
+        except Exception:
+            con.execute("ROLLBACK")
+            raise
+    return pedir
+
+
+def _limites(cfg):
+    return dict(disco_atencao=cfg.disco_atencao, disco_critico=cfg.disco_critico, ram_atencao=cfg.ram_atencao,
+                proc_gb=cfg.proc_gb, proc_pct=cfg.proc_pct, intervalo_min=cfg.intervalo_metricas_min)
+
+
+NIVEIS = {"critico": 3, "atencao": 2, "sem_dados": 1, "ok": 0}
+
+
+def _item_saude(r, vols, media1h, cfg, agora_dt):
+    """Situacao de um PC: discos, memoria, processos e alertas."""
+    mon = json.loads(r["mon"]) if r.get("mon") else None
+    it = dict(id=r["id"], hostname=r["hostname"], usuario=r["usuario"], filial=r["filial"], filial_id=r["filial_id"],
+              host_id=r["host_id"], status=r["status"], ultimo_envio=r["ultimo_envio"], mon_ts=r.get("mon_ts"),
+              agente_versao=json.loads(r["dados"]).get("agente_versao") if r.get("dados") else None,
+              volumes=[], ram=None, processos=[], apps_qtd=None, alertas=[], nivel="ok")
+    for v in vols:
+        usado = round(v["total_gb"] - v["livre_gb"], 2)
+        pct = round(100.0 * usado / v["total_gb"], 1) if v["total_gb"] else 0
+        nv = "critico" if pct > cfg.disco_critico else "atencao" if pct > cfg.disco_atencao else "ok"
+        it["volumes"].append(dict(letra=v["letra"], rotulo=v["rotulo"], sistema=v["sistema"], tipo=v["tipo"],
+                                  modelo=v["modelo"], barramento=v["barramento"], total_gb=v["total_gb"],
+                                  livre_gb=v["livre_gb"], usado_gb=usado, pct=pct, nivel=nv))
+        if nv != "ok":
+            it["alertas"].append(dict(nivel=nv, tipo="disco", texto=f"Disco {v['letra']} {num_br(pct, 0)}% cheio "
+                                                                     f"({num_br(v['livre_gb'], 1)} GB livres)"))
+    if not mon:
+        it["nivel"] = "sem_dados"
+        it["alertas"].append(dict(nivel="sem_dados", tipo="agente", texto="Agente sem monitoramento (versao antiga): "
+                                                                         "rode o instalador novo"))
+        return it
+    it["apps_qtd"] = mon.get("apps_qtd")
+    mem = mon.get("memoria")
+    if mem:
+        m1 = media1h.get(r["id"])
+        uso = mon.get("ram_pct")
+        nv = "atencao" if (m1 if m1 is not None else uso or 0) > cfg.ram_atencao else "ok"
+        it["ram"] = dict(total_mb=mem["total_mb"], livre_mb=mem["livre_mb"], uso_mb=mem["total_mb"] - mem["livre_mb"],
+                         pct=uso, media_1h=round(m1, 1) if m1 is not None else None, nivel=nv)
+        if nv != "ok":
+            it["alertas"].append(dict(nivel=nv, tipo="ram", texto=f"Memoria RAM em {num_br(it['ram']['media_1h'] or uso, 0)}% "
+                                                                  "(media da ultima hora)"))
+    lim_mb = min(cfg.proc_gb * 1024, (mem["total_mb"] * cfg.proc_pct / 100) if mem else cfg.proc_gb * 1024)
+    for x in mon.get("processos") or []:
+        x = dict(x, excessivo=x["ram_mb"] > lim_mb)
+        it["processos"].append(x)
+        if x["excessivo"]:
+            it["alertas"].append(dict(nivel="atencao", tipo="processo",
+                                      texto=f"{x['descricao'] or x['nome']} usando {num_br(x['ram_mb'] / 1024, 1)} GB"
+                                            + (f" ({x['qtd']} processos)" if x["qtd"] > 1 else "")))
+    it["lim_proc_mb"] = round(lim_mb)
+    try:
+        parado = (agora_dt - datetime.strptime(it["mon_ts"], FMT)).total_seconds() > 86400
+    except (TypeError, ValueError):
+        parado = True
+    if parado:
+        it["alertas"].append(dict(nivel="sem_dados", tipo="agente", texto="Sem dados ha mais de 1 dia (PC desligado "
+                                                                         "ou fora da rede)"))
+    it["nivel"] = max((a["nivel"] for a in it["alertas"]), key=NIVEIS.get, default="ok")
+    return it
+
+
+def _linhas_saude(db, where="", args=()):
+    return db.q("SELECT i.id, i.hostname, i.usuario, i.ultimo_envio, i.mon, i.mon_ts, i.dados, i.host_id, h.filial_id, "
+                "h.status, f.nome filial FROM inventario i LEFT JOIN hosts h ON h.id=i.host_id "
+                "LEFT JOIN filiais f ON f.id=h.filial_id " + where, args)
+
+
+def dados_saude(db, cfg):
+    agora_dt = datetime.now()
+    vols = {}
+    for v in db.q("SELECT * FROM pc_volumes ORDER BY letra"):
+        vols.setdefault(v["inv_id"], []).append(v)
+    corte = (agora_dt - timedelta(hours=1)).strftime(FMT)
+    media1h = {r["inv_id"]: r["m"] for r in db.q("SELECT inv_id, AVG(ram_pct) m FROM pc_metricas WHERE ts >= ? "
+                                                  "AND ram_pct IS NOT NULL GROUP BY inv_id", (corte,))}
+    itens = [_item_saude(r, vols.get(r["id"], []), media1h, cfg, agora_dt) for r in _linhas_saude(db)]
+    itens.sort(key=lambda x: (-NIVEIS[x["nivel"]], -max((v["pct"] for v in x["volumes"]), default=0),
+                              (x["hostname"] or "").lower()))
+    todos_vols = [v for x in itens for v in x["volumes"]]
+    resumo = dict(
+        pcs=len(itens), monitorados=sum(1 for x in itens if x["ram"] is not None or x["volumes"]),
+        criticos=sum(1 for x in itens if any(v["nivel"] == "critico" for v in x["volumes"])),
+        atencao=sum(1 for x in itens if any(v["nivel"] == "atencao" for v in x["volumes"])
+                    and not any(v["nivel"] == "critico" for v in x["volumes"])),
+        ram_alta=sum(1 for x in itens if x["ram"] and x["ram"]["nivel"] != "ok"),
+        processos=sum(1 for x in itens if any(p["excessivo"] for p in x["processos"])),
+        sem_dados=sum(1 for x in itens if x["nivel"] == "sem_dados"),
+        total_gb=round(sum(v["total_gb"] for v in todos_vols), 1),
+        livre_gb=round(sum(v["livre_gb"] for v in todos_vols), 1))
+    resumo["precisam_atencao"] = sum(1 for x in itens if x["nivel"] in ("critico", "atencao"))
+    semana = (agora_dt - timedelta(days=7)).strftime(FMT)
+    eventos = db.q("SELECT e.ts, e.tipo, e.nome, e.versao_antes, e.versao, e.inv_id, i.hostname FROM pc_apps_eventos e "
+                   "JOIN inventario i ON i.id=e.inv_id WHERE e.ts >= ? ORDER BY e.ts DESC, e.id DESC LIMIT 200",
+                   (semana,))
+    return dict(itens=itens, resumo=resumo, limites=_limites(cfg), eventos_apps=eventos)
+
+
+def _tendencia(pontos):
+    """Minimos quadrados (dia, GB usados) -> GB por dia. None com menos de 7 dias de dados."""
+    if len(pontos) < 7:
+        return None
+    xs = [(date.fromisoformat(d) - date.fromisoformat(pontos[0][0])).days for d, _ in pontos]
+    if xs[-1] < 6:
+        return None
+    ys = [y for _, y in pontos]
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    den = sum((x - mx) ** 2 for x in xs)
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den if den else None
+
+
+def dados_saude_pc(db, cfg, inv_id, qs):
+    linhas = _linhas_saude(db, "WHERE i.id=?", (inv_id,))
+    if not linhas:
+        return None
+    agora_dt = datetime.now()
+    vols = db.q("SELECT * FROM pc_volumes WHERE inv_id=? ORDER BY letra", (inv_id,))
+    corte = (agora_dt - timedelta(hours=1)).strftime(FMT)
+    m1 = db.q("SELECT AVG(ram_pct) m FROM pc_metricas WHERE inv_id=? AND ts >= ? AND ram_pct IS NOT NULL",
+              (inv_id, corte))
+    it = _item_saude(linhas[0], vols, {inv_id: m1[0]["m"]} if m1 and m1[0]["m"] is not None else {}, cfg, agora_dt)
+    try:
+        dias = min(3650, max(7, int((qs.get("dias") or ["90"])[0])))
+    except ValueError:
+        dias = 90
+    ini = (date.today() - timedelta(days=dias - 1)).isoformat()
+    hist = {}
+    for r in db.q("SELECT letra, dia, total_gb, usado_gb, usado_max_gb FROM pc_volumes_dia WHERE inv_id=? AND dia >= ? "
+                  "ORDER BY dia", (inv_id, ini)):
+        hist.setdefault(r["letra"], []).append(dict(dia=r["dia"], total=r["total_gb"], usado=r["usado_gb"],
+                                                    max=r["usado_max_gb"]))
+    ini30 = (date.today() - timedelta(days=29)).isoformat()
+    for v in it["volumes"]:
+        pts = [(r["dia"], r["usado_gb"]) for r in db.q(
+            "SELECT dia, usado_gb FROM pc_volumes_dia WHERE inv_id=? AND letra=? AND dia >= ? ORDER BY dia",
+            (inv_id, v["letra"], ini30))]
+        gb_dia = _tendencia(pts)
+        v["cresce_gb_dia"] = round(gb_dia, 3) if gb_dia is not None else None
+        v["dias_para_encher"] = int(v["livre_gb"] / gb_dia) if gb_dia and gb_dia > 0.01 else None
+        v["dias_medidos"] = len(pts)
+    try:
+        horas = min(24 * 30, max(1, int((qs.get("horas") or ["24"])[0])))
+    except ValueError:
+        horas = 24
+    ini_ram = (agora_dt - timedelta(hours=horas)).strftime(FMT)
+    serie = db.q("SELECT ts, ram_pct, disco_pct FROM pc_metricas WHERE inv_id=? AND ts >= ? ORDER BY ts",
+                 (inv_id, ini_ram))
+    ram_dia = [dict(dia=r["dia"], media=round(r["soma"] / r["n"], 1), max=r["max_pct"]) for r in db.q(
+        "SELECT dia, soma, n, max_pct FROM pc_ram_dia WHERE inv_id=? AND dia >= ? ORDER BY dia", (inv_id, ini))]
+    apps = db.q("SELECT nome, versao, fabricante, instalado_em, escopo, visto_desde FROM pc_apps WHERE inv_id=? "
+                "ORDER BY nome COLLATE NOCASE", (inv_id,))
+    eventos = db.q("SELECT ts, tipo, nome, versao_antes, versao, fabricante FROM pc_apps_eventos WHERE inv_id=? "
+                   "ORDER BY ts DESC, id DESC LIMIT 500", (inv_id,))
+    dados = json.loads(linhas[0]["dados"])
+    it.update(historico=hist, dias=dias, horas=horas, ram_serie=serie, ram_dia=ram_dia, apps=apps,
+              eventos_apps=eventos, limites=_limites(cfg),
+              pc=dict(fabricante=dados.get("fabricante"), modelo=dados.get("modelo"), so=dados.get("so"),
+                      cpu=dados.get("cpu"), ram_gb=dados.get("ram_gb"), ip=dados.get("ip")))
+    return it
+
+
+def buscar_programas(db, q):
+    q = (q or "").strip()
+    if len(q) < 2:
+        return {"q": q, "programas": []}
+    termo = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    grupos = {}
+    for r in db.q("SELECT a.nome, a.versao, a.fabricante, i.id, i.hostname, f.nome filial FROM pc_apps a "
+                  "JOIN inventario i ON i.id=a.inv_id LEFT JOIN hosts h ON h.id=i.host_id "
+                  "LEFT JOIN filiais f ON f.id=h.filial_id WHERE a.nome LIKE ? ESCAPE '\\' OR a.fabricante LIKE ? "
+                  "ESCAPE '\\' ORDER BY a.nome COLLATE NOCASE, a.versao, i.hostname COLLATE NOCASE LIMIT 5000",
+                  (termo, termo)):
+        g = grupos.setdefault((r["nome"], r["versao"]), dict(nome=r["nome"], versao=r["versao"],
+                                                             fabricante=r["fabricante"], pcs=[]))
+        g["pcs"].append(dict(id=r["id"], hostname=r["hostname"], filial=r["filial"]))
+    return {"q": q, "programas": list(grupos.values())[:300]}
+
+
+def csv_saude(sd):
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(["PC", "Usuario", "Filial", "Situacao", "Unidade", "Rotulo", "Tipo", "Total (GB)", "Usado (GB)",
+                "Livre (GB)", "Ocupacao (%)", "Situacao do disco", "RAM total (GB)", "RAM em uso (%)",
+                "RAM media 1h (%)", "Programas", "Ultimo envio", "Alertas"])
+    nomes = {"critico": "critico", "atencao": "atencao", "ok": "ok", "sem_dados": "sem dados"}
+    for x in sd["itens"]:
+        ram = x["ram"] or {}
+        base = [x["hostname"], x["usuario"], x["filial"] or "(sem filial)", nomes[x["nivel"]]]
+        fim = [num_br(ram["total_mb"] / 1024, 1) if ram else "", num_br(ram.get("pct"), 1),
+               num_br(ram.get("media_1h"), 1), x["apps_qtd"] if x["apps_qtd"] is not None else "",
+               x["mon_ts"] or x["ultimo_envio"], " | ".join(a["texto"] for a in x["alertas"])]
+        for v in x["volumes"] or [None]:
+            if v:
+                w.writerow(base + [v["letra"], v["rotulo"], v["tipo"], num_br(v["total_gb"], 1), num_br(v["usado_gb"], 1),
+                                   num_br(v["livre_gb"], 1), num_br(v["pct"], 1), nomes[v["nivel"]]] + fim)
+            else:
+                w.writerow(base + [""] * 8 + fim)
+    return ("﻿" + buf.getvalue()).encode("utf-8")
+
+
+def csv_programas(db, inv_id=None):
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(["PC", "Filial", "Programa", "Versao", "Fabricante", "Instalado em", "Instalado para",
+                "Visto pela primeira vez"])
+    sql = ("SELECT i.hostname, f.nome filial, a.* FROM pc_apps a JOIN inventario i ON i.id=a.inv_id "
+           "LEFT JOIN hosts h ON h.id=i.host_id LEFT JOIN filiais f ON f.id=h.filial_id "
+           + ("WHERE a.inv_id=? " if inv_id else "") + "ORDER BY i.hostname COLLATE NOCASE, a.nome COLLATE NOCASE")
+    for r in db.q(sql, (inv_id,) if inv_id else ()):
+        w.writerow([r["hostname"], r["filial"] or "", r["nome"], r["versao"], r["fabricante"], r["instalado_em"],
+                    "todos os usuarios" if r["escopo"] == "maquina" else "um usuario", r["visto_desde"]])
+    return ("﻿" + buf.getvalue()).encode("utf-8")
+
+
+def criar_handler_agente(app: App):
+    class HA(BaseHTTPRequestHandler):
+        server_version = f"MonitorFiliais/{VERSAO}"
+        timeout = 20
+
+        def setup(self):
+            super().setup()
+            self.request.do_handshake()  # na thread da conexao, para um cliente lento nao travar os outros
+
+        def log_message(self, fmt, *args):
+            log.debug("agente: " + fmt, *args)
+
+        def _json(self, obj, codigo=200):
+            corpo = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(codigo)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(corpo)))
+            self.end_headers()
+            self.wfile.write(corpo)
+
+        def do_GET(self):
+            caminho = urlparse(self.path).path
+            if caminho == "/api/agente":
+                return self._json({"ok": True, "servico": "Monitor de Filiais - inventario", "versao": VERSAO})
+            if caminho == "/api/agente/atualizacao":
+                if not hmac.compare_digest(self.headers.get("X-Chave-Agente", ""), chave_agente(app.db)):
+                    log.warning("Atualizacao do agente recusada para %s (chave errada)", self.client_address[0])
+                    return self._json({"erro": "chave do agente invalida"}, 403)
+                if not app.cfg.atualizar_agentes:
+                    return self._json({"erro": "atualizacao automatica desligada"}, 404)
+                pac = pacote_atualizacao(app, servidor_do_agente(self))
+                if not pac:
+                    return self._json({"erro": "agente.ps1 sem versao no servidor"}, 503)
+                log.info("Atualizacao do agente: %s baixou a versao %s", self.client_address[0], pac["versao"])
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(pac["corpo"])))
+                self.end_headers()
+                self.wfile.write(pac["corpo"])
+                return
+            self._json({"erro": "nao encontrado"}, 404)
+
+        def do_POST(self):
+            if urlparse(self.path).path != "/api/agente/inventario":
+                return self._json({"erro": "nao encontrado"}, 404)
+            if not hmac.compare_digest(self.headers.get("X-Chave-Agente", ""), chave_agente(app.db)):
+                log.warning("Inventario: envio recusado de %s (chave errada)", self.client_address[0])
+                return self._json({"erro": "chave do agente invalida"}, 403)
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                bruto = json.loads(self.rfile.read(min(n, 2_000_000)).decode("utf-8-sig"))
+                d = validar_inventario(bruto)
+                mon = validar_monitoramento(bruto)
+            except (ValueError, UnicodeDecodeError) as ex:
+                return self._json({"erro": str(ex)}, 400)
+            try:
+                r = receber_inventario(app.db, d, self.client_address[0])
+                r["intervalo_min"] = app.cfg.intervalo_metricas_min
+                r["pedir_apps"] = gravar_monitoramento(app.db, r["id"], mon) if mon else False
+                r["atualizacao"] = None
+                pub = versao_publicada() if app.cfg.atualizar_agentes else None
+                if pub and d.get("agente_versao") and d["agente_versao"] != pub and r.get("acao") != "desinstalar":
+                    pac = pacote_atualizacao(app, servidor_do_agente(self))
+                    if pac:
+                        r["atualizacao"] = {k: pac[k] for k in ("versao", "sha256", "tamanho")}
+                return self._json(r)
+            except Exception:
+                log.exception("Inventario: erro ao gravar envio de %s", d.get("hostname"))
+                return self._json({"erro": "erro interno"}, 500)
+
+    return HA
+
+
+class ServidorAgentes(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        log.debug("agente: conexao de %s falhou: %s", client_address[0], sys.exc_info()[1])
+
+
+def iniciar_servidor_agentes(app, pasta: Path):
+    if not app.cfg.porta_agente:
+        return None
+    cert, chave = pasta / "agente_certificado.pem", pasta / "agente_chave.pem"
+    try:
+        if not (cert.exists() and chave.exists()):
+            nomes = [socket.gethostname()] + ([app.cfg.endereco_agentes] if app.cfg.endereco_agentes else [])
+            gerar_certificado(cert, chave, nomes)
+            log.info("Certificado HTTPS dos agentes criado: %s", cert)
+        app.impressao = impressao_certificado(cert)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(cert, chave)
+        srv = ServidorAgentes((app.cfg.web_endereco, app.cfg.porta_agente), criar_handler_agente(app))
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+    except Exception:
+        log.exception("Nao consegui abrir a porta %s dos agentes de inventario", app.cfg.porta_agente)
+        return None
+    threading.Thread(target=srv.serve_forever, daemon=True, name="agentes").start()
+    log.info("Inventario: agentes enviam para https://%s:%s (certificado %s...)", socket.gethostname(),
+             app.cfg.porta_agente, app.impressao[:16])
+    return srv
 
 
 # ---------------------------------------------------------------- main
@@ -982,7 +2046,7 @@ def main():
     url = f"http://localhost:{cfg.web_porta}"
 
     if args.info:  # usado pelo instalar_servidor.ps1
-        print(json.dumps(dict(porta=cfg.web_porta, endereco=cfg.web_endereco,
+        print(json.dumps(dict(porta=cfg.web_porta, endereco=cfg.web_endereco, porta_agente=cfg.porta_agente,
                               link=f"http://{socket.gethostname()}:{cfg.web_porta}",
                               senha=bool(cfg.web_usuario or cfg.web_senha))))
         return
@@ -1006,6 +2070,7 @@ def main():
              cfg.web_porta, pasta)
     if cfg.web_endereco != "127.0.0.1" and not (cfg.web_usuario or cfg.web_senha):
         log.warning("Painel aberto para a rede SEM senha ([web] usuario/senha no config.ini)")
+    srv_agentes = iniciar_servidor_agentes(app, pasta)
     monitor.start()
     if not args.sem_navegador:
         threading.Timer(1.0, webbrowser.open, args=(url,)).start()
@@ -1015,6 +2080,8 @@ def main():
         pass
     monitor.parar.set()
     monitor.acordar.set()
+    if srv_agentes:
+        srv_agentes.shutdown()
     log.info("Monitor encerrado.")
 
 

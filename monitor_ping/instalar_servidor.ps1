@@ -43,6 +43,10 @@ Get-NetFirewallRule -DisplayName "$tarefa*" -ErrorAction SilentlyContinue | Remo
 if ($info.endereco -ne '127.0.0.1') {
     New-NetFirewallRule -DisplayName "$tarefa (porta $($info.porta))" -Direction Inbound -Protocol TCP -LocalPort $info.porta -Action Allow -Profile Domain, Private | Out-Null
     Write-Host "Firewall: porta $($info.porta) liberada (redes de dominio e privada)."
+    if ($info.porta_agente) {
+        New-NetFirewallRule -DisplayName "$tarefa (agentes de inventario, porta $($info.porta_agente))" -Direction Inbound -Protocol TCP -LocalPort $info.porta_agente -Action Allow -Profile Domain, Private | Out-Null
+        Write-Host "Firewall: porta $($info.porta_agente) liberada para os agentes de inventario dos PCs (HTTPS)."
+    }
     if (-not $info.senha) { Write-Host 'Aviso: painel aberto para a rede SEM senha. Preencha [web] usuario e senha no config.ini.' -ForegroundColor Yellow }
 } else {
     Write-Host 'Firewall: nada liberado ([web] endereco = 127.0.0.1, painel so abre no proprio servidor).' -ForegroundColor Yellow

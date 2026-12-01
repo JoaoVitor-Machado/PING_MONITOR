@@ -1062,8 +1062,8 @@ async function cartaoGatewaysFilial(f){
 }
 
 // ================================================================ AUDITORIA (o que mudou em cada PC)
-const NOME_CAT={identificacao:'identificacao',sistema:'Windows',hardware:'hardware',rede:'rede',programas:'programas'};
-const COR_CAT={identificacao:'#7fc3f2',sistema:'#c58af2',hardware:'#f2a33a',rede:'#5fd38a',programas:'#2b8fd6'};
+const NOME_CAT={identificacao:'identificacao',sistema:'Windows',hardware:'hardware',rede:'rede',servicos:'servicos',programas:'programas'};
+const COR_CAT={identificacao:'#7fc3f2',sistema:'#c58af2',hardware:'#f2a33a',rede:'#5fd38a',servicos:'#ff8a65',programas:'#2b8fd6'};
 function textoAuditoria(x){
   if(x.categoria=='programas')return x.antes&&x.depois?x.antes+' → '+x.depois:(x.depois||x.antes);
   return (x.antes||'(vazio)')+' → '+(x.depois||'(vazio)');
@@ -1113,7 +1113,7 @@ async function telaAuditoria(){
   app.replaceChildren(
     el('div',{class:'kpis'},k(totCat,'alteracoes no periodo (todas)',ir(''),!cat),k(new Set(I.map(x=>x.inv_id)).size,'PCs com alteracao'+(cat?' ('+NOME_CAT[cat]+')':''),ir(cat),false),
       ...d.categorias.map(c=>k(porCat[c]||0,NOME_CAT[c],ir(c),cat==c))),
-    el('div',{class:'card'},el('h2',{},'Auditoria dos PCs',el('span',{class:'mut peq',text:'o que mudou em cada PC: hardware, rede, nome/usuario, Windows e programas · comparado a cada envio do agente'}),el('span',{class:'dir'},csv)),
+    el('div',{class:'card'},el('h2',{},'Auditoria dos PCs',el('span',{class:'mut peq',text:'o que mudou em cada PC: hardware, rede, nome/usuario, Windows, servicos e programas · comparado a cada envio do agente'}),el('span',{class:'dir'},csv)),
       el('div',{class:'barra'},...[['','Tudo'],...d.categorias.map(c=>[c,NOME_CAT[c]])].map(([c,t])=>el('span',{class:'fchip'+(cat==c?' at':''),onclick:ir(c)},t)),selD,busca),
       el('p',{style:'margin:4px 0 10px'},info),lista));
   if(estado.audBusca){busca.focus();busca.setSelectionRange(busca.value.length,busca.value.length)}
@@ -1148,6 +1148,7 @@ async function telaSaude(){
     ['critico','Disco critico (>'+fmt(L.disco_critico,0)+'%)',R.criticos,x=>temDisco(x,'critico')],
     ['ram','RAM elevada (>'+fmt(L.ram_atencao,0)+'%)',R.ram_alta,x=>x.ram&&x.ram.nivel!='ok'],
     ['proc','Processo excessivo',R.processos,x=>x.processos.some(p=>p.excessivo)],
+    ['serv','Servico parado',R.servicos||0,x=>(x.servicos_parados||[]).length>0],
     ['sem','Sem dados',R.sem_dados,x=>x.nivel=='sem_dados']];
   const fsel=F.find(f=>f[0]==filtro)||F[0];
   const filiais=[...new Map(I.filter(i=>i.filial_id).map(i=>[i.filial_id,i.filial])).entries()].sort((a,b)=>a[1].localeCompare(b[1]));
@@ -1162,7 +1163,7 @@ async function telaSaude(){
       const top=x.processos[0];
       tb.append(el('tr',{class:'clic',onclick:()=>location.hash='#/saude/'+x.id},
         el('td',{},nvTag(x.nivel)),
-        el('td',{},el('b',{text:x.hostname}),el('small',{class:'mut',style:'display:block',text:x.usuario||''})),
+        el('td',{},el('b',{text:x.hostname}),(x.servicos_parados||[]).length?el('span',{class:'tag r',title:'inicio automatico e nao esta rodando: '+x.servicos_parados.map(s=>s.exibicao||s.nome).join(', '),text:'servico parado'}):null,el('small',{class:'mut',style:'display:block',text:x.usuario||''})),
         el('td',{},x.filial?el('span',{text:x.filial}):el('span',{class:'mut',text:'sem filial'})),
         el('td',{},...(x.volumes.length?x.volumes.map(v=>barraUso(v.pct,v.nivel,v.letra,gbTxt(v.livre_gb)+' livres de '+gbTxt(v.total_gb))):[el('span',{class:'mut',text:'-'})])),
         el('td',{},x.ram?barraUso(x.ram.pct,x.ram.nivel,null,'de '+mbTxt(x.ram.total_mb)):el('span',{class:'mut',text:'-'}),x.ram&&x.ram.media_1h!=null?el('small',{class:'mut',text:'media 1h: '+fmt(x.ram.media_1h,0)+'%'}):null),
@@ -1239,6 +1240,63 @@ async function buscarProgramas(q,box){
       el('span',{style:'margin-left:auto;display:flex;flex-wrap:wrap;gap:4px'},...p.pcs.map(x=>el('a',{href:'#/saude/'+x.id,class:'tag',title:x.filial||'sem filial',text:x.hostname}))))));
 }
 
+// ================================================================ SERVICOS DO WINDOWS (v3.8, agente 1.5)
+const NOME_SV={Running:'rodando',Stopped:'parado',StartPending:'iniciando',StopPending:'parando',Paused:'pausado',PausePending:'pausando',ContinuePending:'retomando',NaoExiste:'nao existe neste PC'};
+const NOME_INI={Automatic:'automatico',Manual:'manual',Disabled:'desativado',Boot:'boot',System:'sistema'};
+const NOME_CMD={pendente:'aguardando o PC',entregue:'executando',ok:'ok',erro:'erro',expirado:'expirado',sem_resposta:'sem resposta',cancelado:'cancelado'};
+const svTag=s=>el('span',{class:'tag'+(s.status=='Running'||s.status=='NaoExiste'?'':s.inicio=='Automatic'?' r':' a'),text:NOME_SV[s.status]||s.status});
+const cmdTag=c=>el('span',{class:'tag'+(c.situacao=='ok'?'':c.situacao=='pendente'||c.situacao=='entregue'?' a':' r'),text:NOME_CMD[c.situacao]||c.situacao});
+const cabComandos=comPC=>el('thead',{},el('tr',{},...['Pedido em',...(comPC?['PC']:[]),'Servico','Quem (usuario do painel · IP)','Situacao','Resultado','Concluido em'].map(t=>el('th',{text:t}))));
+function linhaComando(c,comPC){
+  return el('tr',{},el('td',{class:'mut',text:dh(c.pedido_em)}),comPC?el('td',{},el('a',{href:'#/saude/'+c.inv_id,text:c.hostname||'?'})):null,el('td',{},el('b',{text:c.servico})),
+    el('td',{class:'mut',text:(c.pedido_por||'?')+' · '+c.pedido_ip}),el('td',{},cmdTag(c)),
+    el('td',{class:'peq',text:c.mensagem||(c.situacao=='pendente'?'o PC busca no proximo envio (ate 15 min)':c.situacao=='entregue'?'o PC esta reiniciando':'')}),
+    el('td',{class:'mut',text:c.concluido_em?dh(c.concluido_em):''}));
+}
+function cartaoServicosPC(d,id){
+  const lib=d.reinicio_liberado,agOk=d.agente_servicos,porNome={};
+  for(const s of d.servicos)porNome[s.nome.toLowerCase()]=s;
+  const tb=el('tbody');
+  for(const l of d.servicos_lista){
+    const s=porNome[l.nome.toLowerCase()],b=el('button',{class:'l',text:'Reiniciar'});
+    const motivo=!lib?'o reinicio remoto so funciona com usuario e senha no painel ([web] usuario e senha no config.ini)':!agOk?'precisa do agente 1.5 neste PC (agora '+(d.agente_versao||'?')+')':!s?'o PC ainda nao mandou a situacao deste servico':s.status=='NaoExiste'?'o servico nao existe neste PC':s.inicio=='Disabled'?'servico desativado no PC':'';
+    if(motivo){b.disabled=true;b.title=motivo}
+    b.onclick=async()=>{if(!confirm('Reiniciar o servico '+l.nome+(s&&s.exibicao?' ('+s.exibicao+')':'')+' em '+d.hostname+'?\n\nO PC executa no proximo envio (ate 15 min). O servico fica parado por alguns segundos.'))return;
+      b.disabled=true;try{await api('POST','/api/inventario/'+id+'/reiniciar',{servico:l.nome});toast('Pedido criado: '+d.hostname+' reinicia '+l.nome+' no proximo envio (ate 15 min).');telaSaudePC(id)}catch(e){toast(e.message,true);b.disabled=false}};
+    let rm=null;
+    if(l.inv_id){rm=el('button',{class:'l v',title:'tirar da lista deste PC',text:'✕'});rm.onclick=async()=>{if(!confirm('Tirar '+l.nome+' da lista deste PC?'))return;try{await api('POST','/api/servicos/remover',{nome:l.nome,inv_id:l.inv_id});telaSaudePC(id)}catch(e){toast(e.message,true)}}}
+    tb.append(el('tr',{},
+      el('td',{},el('b',{text:(s&&s.exibicao)||l.nome}),el('small',{class:'mut',style:'display:block',text:l.nome+(l.inv_id?' · so neste PC':' · lista de todos os PCs')})),
+      el('td',{},s?svTag(s):el('span',{class:'mut',text:agOk?'aguardando o proximo envio':'-'})),
+      el('td',{text:s?(NOME_INI[s.inicio]||s.inicio||'-'):'-'}),
+      el('td',{class:'mut',title:s?'conferido em '+dh(s.atualizado):'',text:s&&s.status!='NaoExiste'?'desde '+dh(s.desde):''}),
+      el('td',{style:'white-space:nowrap;text-align:right'},b,rm)));
+  }
+  if(!d.servicos_lista.length)tb.append(el('tr',{},el('td',{colspan:5,class:'mut',text:'Nenhum servico na lista. Inclua abaixo (so este PC) ou em Cadastro > Servicos do Windows (todos os PCs).'})));
+  const inp=el('input',{placeholder:'nome do servico (ex. MSSQLSERVER)',style:'max-width:280px'}),msg=el('span',{class:'msg'});
+  const f=el('form',{class:'barra',style:'margin-top:10px'},inp,el('button',{class:'l',text:'+ Incluir so neste PC'}),msg);
+  f.onsubmit=async ev=>{ev.preventDefault();msg.textContent='';try{await api('POST','/api/servicos',{nome:inp.value,inv_id:id});telaSaudePC(id)}catch(e){msg.textContent=e.message}};
+  return el('div',{class:'card'},el('h2',{},'Servicos do Windows',el('span',{class:'mut peq',text:'situacao enviada pelo agente (mudou: chega em ate 5 min) · reinicio remoto '+(lib?'liberado':'desligado (painel sem senha)')})),
+    !agOk?el('p',{class:'msg',style:'margin:0 0 10px',text:'Este PC esta no agente '+(d.agente_versao||'?')+': a situacao dos servicos e o reinicio chegam com o agente 1.5'+(semAuto(d.agente_versao)?' (rode o .bat uma vez neste PC).':' (ele se atualiza sozinho).')}):null,
+    el('div',{class:'tw'},el('table',{},el('thead',{},el('tr',{},...['Servico','Situacao','Inicio','',''].map(t=>el('th',{text:t})))),tb)),f,
+    d.comandos.length?el('div',{},el('div',{class:'gtit',text:'Pedidos de reinicio neste PC'}),el('div',{class:'tw'},el('table',{},cabComandos(false),el('tbody',{},...d.comandos.map(c=>linhaComando(c,false)))))):null);
+}
+async function cartaoServicos(){
+  let d;try{d=await api('GET','/api/servicos')}catch(e){return el('div',{class:'card',text:'Servicos do Windows: '+e.message})}
+  const glob=d.lista.filter(x=>!x.inv_id),porPC=d.lista.filter(x=>x.inv_id);
+  const inp=el('input',{placeholder:'ex. Spooler, MSSQLSERVER, MSSQL$SQLEXPRESS',style:'max-width:320px'}),msg=el('span',{class:'msg'});
+  const f=el('form',{class:'barra'},inp,el('button',{class:'p',text:'+ Incluir para todos os PCs'}),msg);
+  f.onsubmit=async ev=>{ev.preventDefault();msg.textContent='';try{await api('POST','/api/servicos',{nome:inp.value});toast(inp.value.trim()+' incluido: os PCs com agente 1.5 mandam a situacao no proximo envio (ate 15 min).');rota()}catch(e){msg.textContent=e.message}};
+  const chip=x=>{const n=d.parados[x.nome.toLowerCase()];const b=el('span',{class:'fchip',title:(x.inv_id?'so no PC '+x.hostname:'todos os PCs')+' · incluido em '+dh(x.criado_em)+' · clique para tirar da lista'},(x.inv_id?(x.hostname||'?')+': ':'')+x.nome,n?el('span',{class:'tag r',text:n+' parado(s)'}):null,' ✕');
+    b.onclick=async()=>{if(!confirm('Tirar '+x.nome+' da lista'+(x.inv_id?' do PC '+x.hostname:' de todos os PCs')+'? Os PCs deixam de mandar a situacao dele e pedidos ainda nao buscados sao cancelados.'))return;try{await api('POST','/api/servicos/remover',{nome:x.nome,inv_id:x.inv_id});rota()}catch(e){toast(e.message,true)}};return b};
+  const cmds=d.comandos.slice(0,50);
+  return el('div',{class:'card'},el('h2',{},'Servicos do Windows monitorados',el('span',{class:'mut peq',text:'agente 1.5 · o PC manda rodando/parado e o tipo de inicio · reiniciar: na tela do PC em Saude dos PCs'})),
+    el('p',{class:d.reinicio_liberado?'peq':'msg',style:'margin:0 0 10px',text:d.reinicio_liberado?'Reinicio remoto liberado (painel com usuario e senha). Cada pedido fica registrado abaixo e na Auditoria.':'Reinicio remoto DESLIGADO: o painel esta sem senha. Para liberar, preencha [web] usuario e senha no config.ini do servidor e reinicie o monitor. A situacao dos servicos aparece mesmo assim.'}),
+    el('div',{class:'gtit',text:'Todos os PCs'}),el('div',{class:'barra'},...(glob.length?glob.map(chip):[el('span',{class:'mut peq',text:'nenhum servico na lista'})])),f,
+    porPC.length?el('div',{},el('div',{class:'gtit',text:'So em um PC (incluidos na tela do PC)'}),el('div',{class:'barra'},...porPC.map(chip))):null,
+    el('div',{class:'gtit',text:'Ultimos pedidos de reinicio'+(d.comandos.length>50?' (50 mais novos)':'')}),
+    cmds.length?el('div',{class:'tw'},el('table',{},cabComandos(true),el('tbody',{},...cmds.map(c=>linhaComando(c,true))))):el('p',{class:'mut peq',text:'Nenhum pedido ainda.'}));
+}
 async function telaSaudePC(id){
   const dias=estado.saudeDias||90,horas=estado.saudeHoras||24;
   const d=await api('GET',`/api/saude/${id}?dias=${dias}&horas=${horas}`),L=d.limites;
@@ -1306,7 +1364,7 @@ async function telaSaudePC(id){
   const evs=el('div',{class:'card'},el('h2',{},'Historico de programas',el('span',{class:'mut peq',text:'instalados, atualizados e removidos neste PC'})));
   if(!d.eventos_apps.length)evs.append(el('p',{class:'mut peq',text:'Nenhuma mudanca desde a primeira lista'+(d.apps.length?' (vista em '+dd(d.apps.reduce((a,b)=>a.visto_desde<b.visto_desde?a:b).visto_desde)+').':'.')}));
   for(const e of d.eventos_apps)evs.append(linhaEvento(e,false));
-  app.replaceChildren(topo,arm,hist,mem,rede,procs,el('div',{class:'grid2'},apps,evs));
+  app.replaceChildren(topo,arm,hist,mem,rede,procs,cartaoServicosPC(d,id),el('div',{class:'grid2'},apps,evs));
   if(d.rede_serie.length){const S=d.rede_serie;
     grafico(gN,{labels:S.map(x=>x.ts),altura:190,ymin:0,fmtX:horas<=24?(t=>t.slice(11,16)):(t=>t.slice(8,10)+'/'+t.slice(5,7)),fmtDica:t=>dh(t),
       series:[{nome:'Download',cor:'#2b8fd6',tipo:'area',vals:S.map(x=>x.rx),un:' Mbps',casas:2},{nome:'Upload',cor:'#f2a33a',tipo:'area',opac:.2,vals:S.map(x=>x.tx),un:' Mbps',casas:2}],
@@ -1381,12 +1439,14 @@ async function telaCadastro(fid){
   if(!g.filiais.length)tb.append(el('tr',{},el('td',{colspan:7,class:'mut',text:'Nenhuma filial cadastrada.'})));
   const bS=el('button',{class:'v',text:'Encerrar monitor'});bS.onclick=async()=>{if(confirm('Parar o monitor? Os pings e o alarme param. No servidor, a tarefa agendada religa em ate 5 minutos.')){await api('POST','/api/encerrar');app.replaceChildren(el('div',{class:'card',text:'Monitor encerrado.'}))}};
   let inv={itens:[],pendentes:[],gateways:[],agente:{}};try{inv=await api('GET','/api/inventario')}catch(e){}
+  const svCard=await cartaoServicos();
   setTimeout(()=>mzLoc.iniciar(),0);
   app.replaceChildren(
     ...(inv.pendentes.length?[cartaoPendentes(inv,g.filiais)]:[]),
     el('div',{class:'card'},el('h2',{},'Nova filial',el('span',{class:'mut peq',text:'o CEP coloca a filial no mapa'})),form),
     el('div',{class:'card'},el('h2',{text:'Filiais ('+g.filiais.length+')'}),el('div',{class:'tw'},el('table',{},el('thead',{},el('tr',{},...['Status','Filial','Operadora','Roteador principal','No mapa'].map(t=>el('th',{text:t})),el('th',{class:'n',text:'Dispositivos'}),el('th',{}))),tb))),
     cartaoAgente(inv),
+    svCard,
     el('div',{class:'card'},el('h2',{},'Localizacao da matriz',el('span',{class:'mut peq',text:'centro do mapa: as linhas saem daqui ate cada filial'})),formM),
     el('div',{class:'card'},el('h2',{text:'Configuracao (config.ini)'}),el('p',{style:'margin:0 0 12px',text:`Ping a cada ${g.intervalo} s, ${g.pings_por_rodada} pings por rodada; alarme depois de ${g.falhas_para_alerta} rodadas seguidas sem resposta (cerca de ${Math.round(g.falhas_para_alerta*g.intervalo)} s); meta ${metaTxt()}; detalhe dos pings guardado ${g.dias_historico} dias. Ultima rodada levou ${fmt(g.duracao_rodada,1)} s.`}),bS));
 }

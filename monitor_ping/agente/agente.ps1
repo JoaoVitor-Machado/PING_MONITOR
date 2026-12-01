@@ -19,11 +19,14 @@ param([switch]$Instalar, [switch]$Desinstalar, [switch]$Agora, [switch]$PosAtual
 # remoto. NAO le o service.conf (onde o AnyDesk guarda a senha de acesso sem confirmacao).
 # Rede (v1.4): so a QUANTIDADE de bytes recebidos/enviados pela placa de rede em uso (contador do
 # Windows), para o painel mostrar o consumo de download/upload. Nao le o conteudo nem os sites.
+# Servicos (v1.5): so a situacao (rodando/parado e tipo de inicio) dos servicos do Windows que a TI
+# colocou na lista do painel. Reinicia um servico quando o painel pede, e SO se ele estiver nessa lista;
+# cada pedido e o resultado ficam no agente.log e no painel.
 # Desinstalar: desinstalar_agente.bat (como administrador) ou pelo painel do monitor.
 # Gerado pelo Monitor de Filiais em __GERADO__ para __SERVIDOR__
 # ============================================================================================
 $ErrorActionPreference = 'Stop'
-$AgenteVersao = '1.4'
+$AgenteVersao = '1.5'
 $Servidor = '__SERVIDOR__'
 $Chave = '__CHAVE__'
 $Pino = '__PINO__'
@@ -323,6 +326,7 @@ function Amostrar-Rede($est) {
         if ($est.rede_ts -and $est.rede_placa -eq $c.placa) {
             $antes = [datetime]::Parse([string]$est.rede_ts, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
             $seg = ($c.ts - $antes).TotalSeconds
+            if ($seg -ge 0 -and $seg -lt 30) { return }   # segunda execucao seguida (ex. apos reiniciar servico): mantem a base
             $drx = $c.rx - [double]$est.rede_rx; $dtx = $c.tx - [double]$est.rede_tx
             if ($seg -ge 30 -and $seg -le 1200 -and $drx -ge 0 -and $dtx -ge 0) {
                 $est.acc_rx = [double]$est.acc_rx + $drx; $est.acc_tx = [double]$est.acc_tx + $dtx
@@ -333,6 +337,67 @@ function Amostrar-Rede($est) {
         }
     } catch {}
     $est.rede_placa = $c.placa; $est.rede_rx = $c.rx; $est.rede_tx = $c.tx; $est.rede_ts = $c.ts.ToString('o')
+}
+
+# Servicos da lista do painel (o servidor manda a lista em toda resposta). Nome exato, sem curingas.
+$ReServico = '^[A-Za-z0-9_.$\- ]{1,80}$'
+function Coletar-Servicos($Nomes) {
+    $lista = @(@($Nomes) | Where-Object { $_ -and ([string]$_) -match $ReServico })
+    $r = @()
+    if (-not $lista.Count) { return ,$r }
+    $todos = @{}
+    foreach ($s in @(Get-Service -ErrorAction SilentlyContinue)) { $todos[$s.ServiceName.ToLower()] = $s }
+    foreach ($n in $lista) {
+        $s = $todos[([string]$n).ToLower()]
+        if ($s) { $r += [ordered]@{ nome = $s.ServiceName; exibicao = (Txt $s.DisplayName); status = [string]$s.Status; inicio = [string]$s.StartType } }
+        else { $r += [ordered]@{ nome = [string]$n; exibicao = ''; status = 'NaoExiste'; inicio = '' } }
+    }
+    return ,$r
+}
+
+# Para e liga de novo (60 s para cada passo). Servicos que dependem dele e estavam rodando sao religados.
+function Reiniciar-Servico([string]$Nome) {
+    $s = Get-Service -Name $Nome -ErrorAction Stop
+    if ([string]$s.StartType -eq 'Disabled') { throw 'servico desativado (tipo de inicio Desativado); nada feito' }
+    $dep = @($s.DependentServices | Where-Object { $_.Status -eq 'Running' })
+    $t = [TimeSpan]::FromSeconds(60)
+    $antes = [string]$s.Status
+    if ($s.Status -ne 'Stopped') {
+        if ($s.Status -ne 'StopPending') { $s.Stop() }
+        $s.WaitForStatus('Stopped', $t)
+    }
+    $s.Start()
+    $s.WaitForStatus('Running', $t)
+    $falhou = @()
+    foreach ($d in $dep) {
+        try { $d.Refresh(); if ($d.Status -eq 'Stopped') { $d.Start(); $d.WaitForStatus('Running', $t) } } catch { $falhou += $d.ServiceName }
+    }
+    $msg = "reiniciado (estava $antes, agora Running)"
+    if ($dep.Count) { $msg += "; dependentes religados: $(@($dep | ForEach-Object { $_.ServiceName }) -join ', ')" }
+    if ($falhou.Count) { $msg += "; NAO voltaram: $($falhou -join ', ')" }
+    return $msg
+}
+
+function Executar-Comandos($r) {
+    $est = Ler-Estado
+    $permitidos = @{}
+    foreach ($n in @($r.servicos)) { if ($n) { $permitidos[([string]$n).ToLower()] = $true } }
+    $res = @(@($est.resultados) | Where-Object { $_ })
+    foreach ($c in @($r.comandos)) {
+        if (-not $c) { continue }
+        $nome = [string]$c.servico
+        $ok = $false
+        try {
+            if ([string]$c.tipo -ne 'reiniciar') { throw "comando desconhecido '$($c.tipo)'; nada feito" }
+            if ($nome -notmatch $ReServico -or -not $permitidos.ContainsKey($nome.ToLower())) { throw "servico '$nome' fora da lista de servicos monitorados; nada feito" }
+            $msg = Reiniciar-Servico $nome
+            $ok = $true
+        } catch { $msg = $_.Exception.Message }
+        Escrever-Log "Pedido $($c.id) do painel: reiniciar o servico '$nome': $(if ($ok) { 'ok' } else { 'ERRO' }) - $msg"
+        $res += [ordered]@{ id = [int]$c.id; ok = $ok; mensagem = (Txt $msg) }
+    }
+    $est.resultados = $res
+    Gravar-Estado $est
 }
 
 function Hash-Texto([string]$Texto) {
@@ -377,7 +442,7 @@ function Ler-Estado {
     $e = [ordered]@{ hash = ''; ultimo_ok = ''; falhas = 0; apps_hash = ''; intervalo = $IntervaloPadraoMin; forcar = $false
                      atualizacao = ''; recusada_versao = ''; recusada_ate = ''
                      rede_placa = ''; rede_rx = 0; rede_tx = 0; rede_ts = ''; acc_rx = 0; acc_tx = 0; acc_seg = 0
-                     pico_rx = 0; pico_tx = 0 }
+                     pico_rx = 0; pico_tx = 0; servicos = @(); resultados = @() }
     try {
         if (Test-Path $ArqEstado) {
             $j = Get-Content $ArqEstado -Raw | ConvertFrom-Json
@@ -388,7 +453,7 @@ function Ler-Estado {
 }
 
 function Gravar-Estado($e) {
-    (New-Object PSObject -Property $e) | ConvertTo-Json | Set-Content -Path $ArqEstado -Encoding UTF8
+    (New-Object PSObject -Property $e) | ConvertTo-Json -Depth 4 | Set-Content -Path $ArqEstado -Encoding UTF8
 }
 
 function Remover-Agente([string]$Motivo) {
@@ -407,7 +472,10 @@ function Executar-Coleta([bool]$Forcar) {
     Amostrar-Rede $est   # a cada execucao (5 min), mesmo quando nao vai enviar
     $dados = Coletar
     $dados.atualizacao = [string]$est.atualizacao   # resultado da ultima atualizacao automatica (aparece no painel)
-    $hash = Hash-Texto ($dados | ConvertTo-Json -Depth 5 -Compress)
+    $servicos = Coletar-Servicos $est.servicos
+    # servico que mudou de situacao muda o hash: envia nesta execucao, sem esperar os 15 min
+    $hash = Hash-Texto (($dados | ConvertTo-Json -Depth 5 -Compress) + (ConvertTo-Json -InputObject $servicos -Depth 3 -Compress))
+    $resultados = @(@($est.resultados) | Where-Object { $_ })
     $intervalo = [math]::Max(5, [math]::Min(1440, [int]$est.intervalo))
     $vencido = $true
     if ($est.ultimo_ok) { try { $vencido = ((Get-Date) - [datetime]$est.ultimo_ok).TotalMinutes -ge ($intervalo - 1) } catch {} }
@@ -417,7 +485,7 @@ function Executar-Coleta([bool]$Forcar) {
         $boot = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
         if ($boot -is [datetime] -and $est.ultimo_ok) { $ligouAgora = [datetime]$est.ultimo_ok -lt $boot }
     } catch {}
-    if (-not $Forcar -and -not $est.forcar -and -not $ligouAgora -and $est.hash -eq $hash -and -not $vencido -and [int]$est.falhas -eq 0) {
+    if (-not $Forcar -and -not $est.forcar -and -not $ligouAgora -and $est.hash -eq $hash -and -not $vencido -and [int]$est.falhas -eq 0 -and -not $resultados.Count) {
         Gravar-Estado $est   # guarda a amostra de rede
         return $null
     }
@@ -433,7 +501,9 @@ function Executar-Coleta([bool]$Forcar) {
                                 rx_bytes = [double]$est.acc_rx; tx_bytes = [double]$est.acc_tx
                                 rx_pico_mbps = [math]::Round([double]$est.pico_rx, 3); tx_pico_mbps = [math]::Round([double]$est.pico_tx, 3) }
     }
+    $mon.servicos = $servicos
     $dados.monitoramento = $mon
+    if ($resultados.Count) { $dados.comandos_resultado = $resultados }
     $json = $dados | ConvertTo-Json -Depth 6 -Compress
     try {
         $r = Enviar $json
@@ -456,6 +526,16 @@ function Executar-Coleta([bool]$Forcar) {
     }
     if ($r.pedir_apps) { $est.apps_hash = ''; $est.forcar = $true }  # o servidor nao tem a lista: manda na proxima
     if ($r.intervalo_min) { $est.intervalo = [int]$r.intervalo_min }
+    if ($resultados.Count) { $est.resultados = @() }   # resultados entregues ao painel
+    $script:ListaMudou = $false
+    if ($r.PSObject.Properties.Name -contains 'servicos') {
+        $nova = @(@($r.servicos) | Where-Object { $_ } | ForEach-Object { [string]$_ })
+        if (($nova -join '|') -ne (@($est.servicos) -join '|')) {
+            $est.servicos = $nova
+            $script:ListaMudou = $true
+            Escrever-Log "Lista de servicos monitorados: $(if ($nova.Count) { $nova -join ', ' } else { '(vazia)' })."
+        }
+    }
     Gravar-Estado $est
     if ($falhasAntes -gt 0) { Escrever-Log "Envio voltou a funcionar depois de $falhasAntes falha(s)." }
     if ($hashAntes -ne $hash) {
@@ -630,6 +710,14 @@ try {
     if ($Desinstalar) { Remover-Agente 'desinstalar_agente'; exit 0 }
     if ($PosAtualizacao) { Pos-Atualizacao $De; exit 0 }
     $r = Executar-Coleta ([bool]$Agora)
+    # v1.5: pedidos do painel (reiniciar servico) e lista de servicos nova: executa e manda o resultado na hora
+    if ($r -and $r.acao -ne 'desinstalar') {
+        $cmds = @(@($r.comandos) | Where-Object { $_ })
+        if ($cmds.Count) { Executar-Comandos $r }
+        if ($cmds.Count -or $script:ListaMudou) {
+            try { $r2 = Executar-Coleta $true; if ($r2) { $r = $r2 } } catch {}
+        }
+    }
     # o servidor avisa na resposta quando publicou outra versao; servidor fora do ar = segue na atual
     if ($r -and $r.atualizacao -and $r.acao -ne 'desinstalar') { Atualizar-Agente $r.atualizacao }
     exit 0

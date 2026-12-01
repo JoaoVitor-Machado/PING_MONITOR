@@ -1,4 +1,4 @@
-MONITOR DE FILIAIS v3.7 (01/12/2026)
+MONITOR DE FILIAIS v3.8 (01/12/2026)
 ====================================
 
 O que faz
@@ -289,6 +289,42 @@ a mandar depois de atualizar (ex. AnyDesk) nao conta como alteracao.
     novas e o botao "Ver na Auditoria".
   - "Remover registro" apaga tambem a auditoria daquele PC.
 
+SERVICOS DO WINDOWS (v3.8, agente 1.5)
+--------------------------------------
+A TI escolhe quais servicos acompanhar; o agente manda so a situacao deles
+(rodando, parado...) e o tipo de inicio (automatico, manual, desativado).
+  - Lista: Cadastro > "Servicos do Windows monitorados" vale para todos os
+    PCs; na tela do PC (Saude dos PCs > PC > Servicos do Windows) da para
+    incluir um servico so naquele PC. Use o NOME do servico (coluna Nome do
+    services.msc, ex. Spooler, MSSQLSERVER, MSSQL$SQLEXPRESS), sem * ou ?.
+  - Lista nova chega ao PC no proximo envio (ate 15 min) e a situacao vai na
+    mesma hora. Servico que muda de situacao e enviado na proxima conferencia
+    (ate 5 min).
+  - Saude dos PCs: etiqueta "servico parado" e filtro "Servico parado" para
+    servico de inicio AUTOMATICO que nao esta rodando (manual parado e
+    normal). Sem alarme sonoro.
+  - Toda mudanca de situacao vai para a Auditoria (categoria servicos).
+  - Servico da lista que nao existe no PC aparece "nao existe neste PC".
+
+Reiniciar um servico pelo painel
+  - So funciona com usuario e senha no painel ([web] usuario e senha no
+    config.ini; depois Cadastro > Encerrar monitor para recarregar). Sem
+    senha o botao fica desligado e o servidor recusa o pedido.
+  - So para servicos da lista daquele PC; o agente confere a lista de novo
+    antes de executar. Agente anterior a 1.5 nao recebe pedidos.
+  - O botao Reiniciar cria um pedido; o PC busca no proximo envio (ate 15
+    min), para o servico, liga de novo (ate 60 s em cada passo), religa os
+    servicos dependentes que estavam rodando e devolve o resultado na hora.
+  - Servico desativado nao e reiniciado. Servico parado e so ligado.
+  - Pedido que o PC nao buscou em 1 h expira (nada e feito). Buscado e sem
+    resultado em 30 min: "sem resposta" (ver agente.log no PC). Cada pedido
+    e entregue uma vez so: nunca reinicia duas vezes pelo mesmo pedido.
+  - Registro: quem (usuario do painel), de qual IP, quando e o resultado, na
+    tela do PC, no Cadastro (ultimos 50) e na Auditoria; tambem no
+    monitor.log do servidor e no agente.log do PC. O registro dos pedidos
+    continua mesmo se o PC for removido do inventario.
+  - O painel tem um unico usuario: "quem" e esse usuario mais o IP.
+
 Cadastro em lote (Cadastro > filial > "Adicionar varios de uma vez")
   Uma linha por dispositivo:  IP;tipo;nome   (nome opcional)
       172.168.64.1;Roteador principal
@@ -307,7 +343,8 @@ INSTALACAO NO SERVIDOR
    Nao levar a pasta backup_v2_*.
 3. Editar C:\MonitorPing\config.ini no Bloco de Notas:
      [web]  endereco = 0.0.0.0    (abrir o painel de outras maquinas)
-            usuario / senha       (senha do painel; recomendado)
+            usuario / senha       (senha do painel; recomendado e
+                                   obrigatorio para reiniciar servicos)
 4. Botao direito em instalar_servidor.bat > Executar como administrador:
      - cria a tarefa agendada "Monitor de Filiais" (conta SYSTEM, inicia
        com o Windows sem ninguem logado e religa o monitor a cada 5 min se
@@ -345,6 +382,9 @@ Arquivos
   (no monitor.db, v3.7) pc_rede (1 linha por PC a cada envio, apagada junto
                          com o detalhe dos pings), pc_rede_dia (resumo por
                          dia, fica), pc_auditoria (alteracoes, fica)
+  (no monitor.db, v3.8) servicos_lista (servicos acompanhados), pc_servicos
+                         (situacao atual), pc_comandos (pedidos de reinicio
+                         e resultado, fica)
   agente_certificado.pem / agente_chave.pem
                          certificado HTTPS dos agentes (criado sozinho; se
                          apagar, um novo e gerado e os PCs param de enviar

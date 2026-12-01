@@ -24,7 +24,7 @@ Uso:
     pythonw monitor_ping.py                 (segundo plano, abre o navegador)
     python  monitor_ping.py --sem-navegador (com console, para ver o log)
 """
-VERSAO = "3.7"
+VERSAO = "3.8"
 
 import argparse
 import base64
@@ -304,6 +304,21 @@ class Banco:
                     campo TEXT NOT NULL, antes TEXT NOT NULL DEFAULT '', depois TEXT NOT NULL DEFAULT '');
                 CREATE INDEX IF NOT EXISTS ix_pcaud_inv ON pc_auditoria(inv_id, ts);
                 CREATE INDEX IF NOT EXISTS ix_pcaud_ts ON pc_auditoria(ts);
+                -- v3.8: servicos do Windows. Lista: inv_id 0 = todos os PCs, senao so aquele PC
+                CREATE TABLE IF NOT EXISTS servicos_lista (
+                    inv_id INTEGER NOT NULL DEFAULT 0, nome TEXT NOT NULL COLLATE NOCASE, criado_em TEXT NOT NULL,
+                    PRIMARY KEY (inv_id, nome)) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS pc_servicos (
+                    inv_id INTEGER NOT NULL, nome TEXT NOT NULL COLLATE NOCASE, exibicao TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL, inicio TEXT NOT NULL DEFAULT '', desde TEXT NOT NULL, atualizado TEXT NOT NULL,
+                    PRIMARY KEY (inv_id, nome)) WITHOUT ROWID;
+                -- pedidos de reinicio: ficam mesmo se o PC for removido (registro de quem pediu o que)
+                CREATE TABLE IF NOT EXISTS pc_comandos (
+                    id INTEGER PRIMARY KEY, inv_id INTEGER NOT NULL, hostname TEXT NOT NULL DEFAULT '',
+                    tipo TEXT NOT NULL, servico TEXT NOT NULL, pedido_em TEXT NOT NULL,
+                    pedido_por TEXT NOT NULL DEFAULT '', pedido_ip TEXT NOT NULL DEFAULT '', situacao TEXT NOT NULL,
+                    entregue_em TEXT, concluido_em TEXT, mensagem TEXT NOT NULL DEFAULT '');
+                CREATE INDEX IF NOT EXISTS ix_pccmd_inv ON pc_comandos(inv_id, situacao);
                 """
             )
             # migracoes v1 -> v2 -> v3: colunas novas
@@ -961,8 +976,14 @@ def criar_handler(app: App):
                 return self._json(d)
             if p == ["api", "saude"]:
                 return self._json(dados_saude(app.db, app.cfg))
+            if p == ["api", "servicos"]:
+                d = dados_servicos(app.db)
+                d["reinicio_liberado"] = exige_senha
+                return self._json(d)
             if len(p) == 3 and p[:2] == ["api", "saude"]:
                 d = dados_saude_pc(app.db, app.cfg, self._id(p[2]), qs)
+                if d is not None:
+                    d["reinicio_liberado"] = exige_senha
                 if d is None:
                     return self._json({"erro": "PC nao encontrado"}, 404)
                 return self._json(d)
@@ -1040,6 +1061,34 @@ def criar_handler(app: App):
                 if p == ["api", "inventario", "chave"]:
                     chave_agente(app.db, nova=True)
                     return self._json({"ok": True})
+                if p == ["api", "servicos"]:   # incluir na lista (inv_id 0 ou ausente = todos os PCs)
+                    nome = nome_servico(dados.get("nome"))
+                    iid = int(dados.get("inv_id") or 0)
+                    if iid and not app.db.q("SELECT 1 FROM inventario WHERE id=?", (iid,)):
+                        return self._json({"erro": "PC nao encontrado"}, 404)
+                    if app.db.q("SELECT 1 FROM servicos_lista WHERE nome=? AND inv_id IN (0, ?)", (nome, iid)):
+                        return self._json({"erro": f"{nome} ja esta na lista" + ("" if iid else " de todos os PCs")
+                                           + "."}, 409)
+                    if not iid:   # passou a valer para todos: tira as copias por PC
+                        app.db.x("DELETE FROM servicos_lista WHERE nome=? AND inv_id<>0", (nome,))
+                    app.db.x("INSERT INTO servicos_lista (inv_id, nome, criado_em) VALUES (?,?,?)", (iid, nome, agora()))
+                    log.info("Servicos: %s incluido na lista (%s)", nome, f"PC {iid}" if iid else "todos os PCs")
+                    return self._json({"ok": True})
+                if p == ["api", "servicos", "remover"]:
+                    nome, iid = str(dados.get("nome") or ""), int(dados.get("inv_id") or 0)
+                    app.db.x("DELETE FROM servicos_lista WHERE nome=? AND inv_id=?", (nome, iid))
+                    log.info("Servicos: %s retirado da lista (%s)", nome, f"PC {iid}" if iid else "todos os PCs")
+                    return self._json({"ok": True})
+                if len(p) == 4 and p[:2] == ["api", "inventario"] and p[3] == "reiniciar":
+                    if not exige_senha:
+                        return self._json({"erro": "O reinicio remoto so funciona com usuario e senha no painel "
+                                                   "([web] usuario e senha no config.ini do servidor)."}, 403)
+                    try:
+                        cid = pedir_reinicio(app.db, self._id(p[2]), dados.get("servico"), app.cfg.web_usuario,
+                                             self.client_address[0])
+                    except LookupError as ex:
+                        return self._json({"erro": str(ex)}, 404)
+                    return self._json({"ok": True, "id": cid})
                 if len(p) == 4 and p[:2] == ["api", "inventario"] and p[3] == "desinstalar":
                     r = app.db.q("SELECT instalacao, hostname FROM inventario WHERE id=?", (self._id(p[2]),))
                     if not r:
@@ -1377,7 +1426,7 @@ CAMPOS_AUDITORIA = (
     ("hardware", "ram_gb", "Memoria RAM"), ("hardware", "discos", "Discos"),
     ("rede", "ip", "IP"), ("rede", "mascara", "Mascara"), ("rede", "gateway", "Gateway"), ("rede", "mac", "MAC"),
     ("rede", "dns", "DNS"))
-CATEGORIAS_AUDITORIA = ("identificacao", "sistema", "hardware", "rede", "programas")
+CATEGORIAS_AUDITORIA = ("identificacao", "sistema", "hardware", "rede", "servicos", "programas")
 
 
 def _valor_auditoria(campo, v):
@@ -1638,7 +1687,7 @@ def servidor_do_agente(handler):
 
 # ---------------------------------------------------------------- monitoramento dos PCs (v3.3)
 TABELAS_PC = ("pc_volumes", "pc_volumes_dia", "pc_metricas", "pc_ram_dia", "pc_apps", "pc_apps_eventos",
-              "pc_rede", "pc_rede_dia", "pc_auditoria")
+              "pc_rede", "pc_rede_dia", "pc_auditoria", "pc_servicos", "servicos_lista")
 RE_DATA = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -1699,6 +1748,7 @@ def validar_monitoramento(d):
                 vistos.add(x["chave"])
                 apps.append(x)
     return dict(volumes=vols, memoria=ram, processos=procs, apps=apps, rede=_validar_rede(m.get("rede")),
+                servicos=validar_servicos(m.get("servicos")),
                 apps_hash=_txt(m.get("apps_hash"), 64), apps_qtd=int(_num(m.get("apps_qtd"), 0, 1e6) or 0))
 
 
@@ -1904,6 +1954,188 @@ def rede_resumo(db, inv_id=None):
     return res
 
 
+# ---------------------------------------------------------------- servicos do Windows (v3.8, agente 1.5)
+RE_SERVICO = re.compile(r"^[A-Za-z0-9_.$\- ]{1,80}$")   # nome do servico; sem curingas (* ? [ ]) nem barras
+AGENTE_SERVICOS = "1.5"
+PRAZO_ENTREGA_MIN = 60     # pedido que o PC nao buscou em 1 h expira
+PRAZO_RESULTADO_MIN = 30   # buscou e nao devolveu o resultado em 30 min: "sem resposta"
+NOMES_STATUS = {"Running": "rodando", "Stopped": "parado", "StartPending": "iniciando", "StopPending": "parando",
+                "Paused": "pausado", "PausePending": "pausando", "ContinuePending": "retomando",
+                "NaoExiste": "nao existe neste PC"}
+
+
+def versao_ao_menos(v, minimo):
+    try:
+        return tuple(int(x) for x in str(v).split(".")) >= tuple(int(x) for x in minimo.split("."))
+    except ValueError:
+        return False
+
+
+def nome_servico(s):
+    s = str(s or "").strip()
+    if not RE_SERVICO.match(s) or not s.strip(" .-"):
+        raise ValueError("Nome de servico invalido: use o nome do servico (coluna Nome do services.msc, ex. Spooler "
+                         "ou MSSQL$SQLEXPRESS), sem * ? [ ] / \\.")
+    return s
+
+
+def validar_servicos(s):
+    """Situacao dos servicos da lista (agente 1.5). None = agente que nao manda servicos."""
+    if isinstance(s, dict):
+        s = [s]
+    if not isinstance(s, list):
+        return None
+    r = {}
+    for x in s[:200]:
+        if not isinstance(x, dict):
+            continue
+        nome = _txt(x.get("nome"), 80)
+        if RE_SERVICO.match(nome):
+            r[nome.lower()] = dict(nome=nome, exibicao=_txt(x.get("exibicao"), 200),
+                                   status=_txt(x.get("status"), 20) or "?", inicio=_txt(x.get("inicio"), 20))
+    return list(r.values())
+
+
+def validar_resultados(d):
+    """Resultado dos pedidos que o agente executou: [{id, ok, mensagem}]."""
+    s = d.get("comandos_resultado") if isinstance(d, dict) else None
+    if isinstance(s, dict):
+        s = [s]
+    r = []
+    for x in s if isinstance(s, list) else []:
+        if isinstance(x, dict) and str(x.get("id", "")).isdigit():
+            r.append(dict(id=int(x["id"]), ok=x.get("ok") is True, mensagem=_txt(x.get("mensagem"), 300)))
+    return r[:50]
+
+
+def servicos_do_pc(db, inv_id):
+    """Lista que vale para o PC: a de todos os PCs mais a so dele."""
+    return [r["nome"] for r in db.q("SELECT MIN(nome) nome FROM servicos_lista WHERE inv_id IN (0, ?) "
+                                    "GROUP BY nome ORDER BY nome", (inv_id,))]
+
+
+def gravar_servicos(db, inv_id, lista, ts=None):
+    """Situacao atual de cada servico; mudanca de situacao vai para a auditoria (categoria servicos)."""
+    ts = ts or agora()
+    with db.lock:
+        con = db.con
+        try:
+            con.execute("BEGIN")
+            antes = {r[0].lower(): r for r in con.execute(
+                "SELECT nome, status FROM pc_servicos WHERE inv_id=?", (inv_id,)).fetchall()}
+            for s in lista:
+                a = antes.pop(s["nome"].lower(), None)
+                if a is None:
+                    con.execute("INSERT INTO pc_servicos (inv_id, nome, exibicao, status, inicio, desde, atualizado) "
+                                "VALUES (?,?,?,?,?,?,?)", (inv_id, s["nome"], s["exibicao"], s["status"],
+                                                           s["inicio"], ts, ts))
+                    continue
+                mudou = a[1] != s["status"]
+                con.execute("UPDATE pc_servicos SET nome=?, exibicao=?, status=?, inicio=?, atualizado=?"
+                            + (", desde=?" if mudou else "") + " WHERE inv_id=? AND nome=?",
+                            (s["nome"], s["exibicao"], s["status"], s["inicio"], ts) + ((ts,) if mudou else ())
+                            + (inv_id, s["nome"]))
+                if mudou:
+                    con.execute("INSERT INTO pc_auditoria (inv_id, ts, categoria, campo, antes, depois) "
+                                "VALUES (?,?,?,?,?,?)", (inv_id, ts, "servicos", f"Servico {s['nome']}",
+                                                         NOMES_STATUS.get(a[1], a[1]),
+                                                         NOMES_STATUS.get(s["status"], s["status"])))
+            for k, a in antes.items():   # saiu da lista
+                con.execute("DELETE FROM pc_servicos WHERE inv_id=? AND nome=?", (inv_id, a[0]))
+            con.execute("COMMIT")
+        except Exception:
+            con.execute("ROLLBACK")
+            raise
+
+
+def vencer_comandos(db):
+    agora_dt = datetime.now()
+    db.x("UPDATE pc_comandos SET situacao='expirado', concluido_em=?, mensagem='o PC nao buscou o pedido em 1 h "
+         "(desligado, sem rede ou agente parado); nada foi feito' WHERE situacao='pendente' AND pedido_em < ?",
+         (agora(), (agora_dt - timedelta(minutes=PRAZO_ENTREGA_MIN)).strftime(FMT)))
+    db.x("UPDATE pc_comandos SET situacao='sem_resposta', mensagem='o agente pegou o pedido e nao devolveu o "
+         "resultado em 30 min (veja o agente.log no PC)' WHERE situacao='entregue' AND entregue_em < ?",
+         ((agora_dt - timedelta(minutes=PRAZO_RESULTADO_MIN)).strftime(FMT),))
+
+
+def gravar_resultados(db, inv_id, resultados):
+    for x in resultados:
+        c = db.q("SELECT * FROM pc_comandos WHERE id=? AND inv_id=? AND situacao IN ('entregue', 'sem_resposta')",
+                 (x["id"], inv_id))
+        if not c:
+            continue   # repetido ou de outro PC: ignora
+        c = c[0]
+        sit = "ok" if x["ok"] else "erro"
+        db.x("UPDATE pc_comandos SET situacao=?, concluido_em=?, mensagem=? WHERE id=?",
+             (sit, agora(), x["mensagem"] or ("reiniciado" if x["ok"] else "erro sem mensagem"), c["id"]))
+        db.x("INSERT INTO pc_auditoria (inv_id, ts, categoria, campo, antes, depois) VALUES (?,?,?,?,?,?)",
+             (inv_id, agora(), "servicos", f"Reinicio do servico {c['servico']}",
+              f"pedido por {c['pedido_por'] or '?'} ({c['pedido_ip']}) em {c['pedido_em']}",
+              ("ok: " if x["ok"] else "ERRO: ") + (x["mensagem"] or "")))
+        log.info("Servico: reinicio de %s em %s (pedido %d): %s %s", c["servico"], c["hostname"], c["id"],
+                 sit, x["mensagem"])
+
+
+def entregar_comandos(db, inv_id):
+    """Pedidos pendentes deste PC (servico ainda na lista); marca como entregues (nunca entrega duas vezes)."""
+    vencer_comandos(db)
+    lista = {n.lower() for n in servicos_do_pc(db, inv_id)}
+    r = []
+    for c in db.q("SELECT id, tipo, servico FROM pc_comandos WHERE inv_id=? AND situacao='pendente' ORDER BY id",
+                  (inv_id,)):
+        if c["servico"].lower() not in lista:
+            db.x("UPDATE pc_comandos SET situacao='cancelado', concluido_em=?, mensagem='o servico saiu da lista "
+                 "antes do PC buscar o pedido; nada foi feito' WHERE id=?", (agora(), c["id"]))
+            continue
+        db.x("UPDATE pc_comandos SET situacao='entregue', entregue_em=? WHERE id=? AND situacao='pendente'",
+             (agora(), c["id"]))
+        r.append(c)
+    return r
+
+
+def pedir_reinicio(db, inv_id, servico, usuario, ip):
+    """Cria o pedido. ValueError com o motivo quando nao pode."""
+    pc = db.q("SELECT hostname, dados FROM inventario WHERE id=?", (inv_id,))
+    if not pc:
+        raise LookupError("PC nao encontrado")
+    servico = nome_servico(servico)
+    if servico.lower() not in {n.lower() for n in servicos_do_pc(db, inv_id)}:
+        raise ValueError(f"{servico} nao esta na lista de servicos monitorados deste PC.")
+    ver = json.loads(pc[0]["dados"] or "{}").get("agente_versao")
+    if not versao_ao_menos(ver, AGENTE_SERVICOS):
+        raise ValueError(f"O agente deste PC e o {ver or '?'}: o reinicio remoto precisa do agente {AGENTE_SERVICOS}.")
+    vencer_comandos(db)
+    if db.q("SELECT 1 FROM pc_comandos WHERE inv_id=? AND servico=? COLLATE NOCASE AND situacao IN "
+            "('pendente', 'entregue')", (inv_id, servico)):
+        raise ValueError(f"Ja existe um pedido de reinicio de {servico} aguardando este PC.")
+    cid = db.x("INSERT INTO pc_comandos (inv_id, hostname, tipo, servico, pedido_em, pedido_por, pedido_ip, situacao) "
+               "VALUES (?,?,?,?,?,?,?,'pendente')", (inv_id, pc[0]["hostname"], "reiniciar", servico, agora(),
+                                                     usuario, ip))
+    log.info("Servico: reinicio de %s em %s pedido por %s (%s), pedido %d", servico, pc[0]["hostname"],
+             usuario or "?", ip, cid)
+    return cid
+
+
+def dados_servicos(db):
+    """Cadastro: listas (todos os PCs e por PC) e os ultimos pedidos de reinicio."""
+    vencer_comandos(db)
+    lista = db.q("SELECT s.inv_id, s.nome, s.criado_em, i.hostname FROM servicos_lista s "
+                 "LEFT JOIN inventario i ON i.id=s.inv_id ORDER BY s.inv_id<>0, i.hostname COLLATE NOCASE, s.nome")
+    parados = db.q("SELECT s.nome, COUNT(*) n FROM pc_servicos s WHERE s.status<>'Running' AND s.status<>'NaoExiste' "
+                   "AND s.inicio='Automatic' GROUP BY s.nome")
+    cmds = db.q("SELECT * FROM pc_comandos ORDER BY id DESC LIMIT 200")
+    return dict(lista=lista, parados={r["nome"].lower(): r["n"] for r in parados}, comandos=cmds)
+
+
+def servicos_parados(db):
+    """Por PC: servicos de inicio automatico que nao estao rodando."""
+    r = {}
+    for s in db.q("SELECT inv_id, nome, exibicao, status FROM pc_servicos WHERE status<>'Running' "
+                  "AND status<>'NaoExiste' AND inicio='Automatic' ORDER BY nome"):
+        r.setdefault(s["inv_id"], []).append(dict(nome=s["nome"], exibicao=s["exibicao"], status=s["status"]))
+    return r
+
+
 def dados_saude(db, cfg):
     agora_dt = datetime.now()
     vols = {}
@@ -1914,8 +2146,10 @@ def dados_saude(db, cfg):
                                                   "AND ram_pct IS NOT NULL GROUP BY inv_id", (corte,))}
     itens = [_item_saude(r, vols.get(r["id"], []), media1h, cfg, agora_dt) for r in _linhas_saude(db)]
     rede = rede_resumo(db)
+    parados = servicos_parados(db)
     for x in itens:
         x["rede"] = rede.get(x["id"])
+        x["servicos_parados"] = parados.get(x["id"], [])
     itens.sort(key=lambda x: (-NIVEIS[x["nivel"]], -max((v["pct"] for v in x["volumes"]), default=0),
                               (x["hostname"] or "").lower()))
     todos_vols = [v for x in itens for v in x["volumes"]]
@@ -1927,6 +2161,7 @@ def dados_saude(db, cfg):
         ram_alta=sum(1 for x in itens if x["ram"] and x["ram"]["nivel"] != "ok"),
         processos=sum(1 for x in itens if any(p["excessivo"] for p in x["processos"])),
         sem_dados=sum(1 for x in itens if x["nivel"] == "sem_dados"),
+        servicos=sum(1 for x in itens if x["servicos_parados"]),
         total_gb=round(sum(v["total_gb"] for v in todos_vols), 1),
         livre_gb=round(sum(v["livre_gb"] for v in todos_vols), 1))
     resumo["precisam_atencao"] = sum(1 for x in itens if x["nivel"] in ("critico", "atencao"))
@@ -2003,6 +2238,13 @@ def dados_saude_pc(db, cfg, inv_id, qs):
     dados = json.loads(linhas[0]["dados"])
     it.update(rede_serie=rede_serie, rede_dia=rede_dia,
               placa_rede=(json.loads(linhas[0]["mon"]) or {}).get("placa_rede") if linhas[0].get("mon") else None)
+    vencer_comandos(db)
+    it.update(servicos=db.q("SELECT nome, exibicao, status, inicio, desde, atualizado FROM pc_servicos WHERE inv_id=? "
+                            "ORDER BY nome", (inv_id,)),
+              servicos_lista=db.q("SELECT inv_id, nome FROM servicos_lista WHERE inv_id IN (0, ?) ORDER BY nome",
+                                  (inv_id,)),
+              comandos=db.q("SELECT * FROM pc_comandos WHERE inv_id=? ORDER BY id DESC LIMIT 30", (inv_id,)),
+              agente_servicos=versao_ao_menos(it.get("agente_versao"), AGENTE_SERVICOS))
     it.update(historico=hist, dias=dias, horas=horas, ram_serie=serie, ram_dia=ram_dia, apps=apps,
               eventos_apps=eventos, limites=_limites(cfg),
               pc=dict(fabricante=dados.get("fabricante"), modelo=dados.get("modelo"), so=dados.get("so"),
@@ -2028,7 +2270,7 @@ def dados_auditoria(db, qs):
             "LEFT JOIN filiais f ON f.id=h.filial_id WHERE {t}.ts >= ?")
     f_pc, a_pc = (" AND {t}.inv_id=?", [int(iid)]) if iid.isdigit() else ("", [])
     itens = []
-    if cat in ("", "identificacao", "sistema", "hardware", "rede"):
+    if cat in ("", "identificacao", "sistema", "hardware", "rede", "servicos"):
         sql = ("SELECT a.id, a.ts, a.inv_id, a.categoria, a.campo, a.antes, a.depois, i.hostname, f.nome filial "
                "FROM pc_auditoria a" + base.format(t="a") + f_pc.format(t="a") + (" AND a.categoria=?" if cat else "")
                + " ORDER BY a.ts DESC, a.id DESC LIMIT 20000")
@@ -2175,12 +2417,21 @@ def criar_handler_agente(app: App):
                 bruto = json.loads(self.rfile.read(min(n, 2_000_000)).decode("utf-8-sig"))
                 d = validar_inventario(bruto)
                 mon = validar_monitoramento(bruto)
+                resultados = validar_resultados(bruto)
             except (ValueError, UnicodeDecodeError) as ex:
                 return self._json({"erro": str(ex)}, 400)
             try:
                 r = receber_inventario(app.db, d, self.client_address[0])
                 r["intervalo_min"] = app.cfg.intervalo_metricas_min
                 r["pedir_apps"] = gravar_monitoramento(app.db, r["id"], mon) if mon else False
+                # v3.8: servicos (agente 1.5): situacao, resultado dos pedidos e pedidos novos
+                if mon and mon.get("servicos") is not None:
+                    gravar_servicos(app.db, r["id"], mon["servicos"])
+                if resultados:
+                    gravar_resultados(app.db, r["id"], resultados)
+                r["servicos"] = servicos_do_pc(app.db, r["id"])
+                r["comandos"] = (entregar_comandos(app.db, r["id"]) if r.get("acao") != "desinstalar"
+                                 and versao_ao_menos(d.get("agente_versao"), AGENTE_SERVICOS) else [])
                 r["atualizacao"] = None
                 pub = versao_publicada() if app.cfg.atualizar_agentes else None
                 if pub and d.get("agente_versao") and d["agente_versao"] != pub and r.get("acao") != "desinstalar":

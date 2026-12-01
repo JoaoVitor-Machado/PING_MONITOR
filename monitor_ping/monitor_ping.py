@@ -24,7 +24,7 @@ Uso:
     pythonw monitor_ping.py                 (segundo plano, abre o navegador)
     python  monitor_ping.py --sem-navegador (com console, para ver o log)
 """
-VERSAO = "3.6"
+VERSAO = "3.7"
 
 import argparse
 import base64
@@ -288,6 +288,22 @@ class Banco:
                     fabricante TEXT NOT NULL DEFAULT '');
                 CREATE INDEX IF NOT EXISTS ix_pcae_inv ON pc_apps_eventos(inv_id, ts);
                 CREATE INDEX IF NOT EXISTS ix_pcae_ts ON pc_apps_eventos(ts);
+                -- v3.7: consumo de rede (agente 1.4): um registro por envio (bytes do periodo, MB = 10^6 bytes)
+                CREATE TABLE IF NOT EXISTS pc_rede (
+                    inv_id INTEGER NOT NULL, ts TEXT NOT NULL, seg INTEGER NOT NULL, rx_mb REAL NOT NULL,
+                    tx_mb REAL NOT NULL, rx_pico REAL NOT NULL DEFAULT 0, tx_pico REAL NOT NULL DEFAULT 0,
+                    PRIMARY KEY (inv_id, ts)) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS ix_pcr_ts ON pc_rede(ts);
+                CREATE TABLE IF NOT EXISTS pc_rede_dia (
+                    inv_id INTEGER NOT NULL, dia TEXT NOT NULL, seg INTEGER NOT NULL, rx_mb REAL NOT NULL,
+                    tx_mb REAL NOT NULL, rx_pico REAL NOT NULL, tx_pico REAL NOT NULL,
+                    PRIMARY KEY (inv_id, dia)) WITHOUT ROWID;
+                -- v3.7: auditoria (o que mudou no cadastro do PC entre um envio e outro)
+                CREATE TABLE IF NOT EXISTS pc_auditoria (
+                    id INTEGER PRIMARY KEY, inv_id INTEGER NOT NULL, ts TEXT NOT NULL, categoria TEXT NOT NULL,
+                    campo TEXT NOT NULL, antes TEXT NOT NULL DEFAULT '', depois TEXT NOT NULL DEFAULT '');
+                CREATE INDEX IF NOT EXISTS ix_pcaud_inv ON pc_auditoria(inv_id, ts);
+                CREATE INDEX IF NOT EXISTS ix_pcaud_ts ON pc_auditoria(ts);
                 """
             )
             # migracoes v1 -> v2 -> v3: colunas novas
@@ -438,6 +454,7 @@ class Monitor(threading.Thread):
         corte = (datetime.now() - timedelta(days=self.cfg.dias_historico)).strftime(FMT)
         self.db.x("DELETE FROM pings WHERE ts < ?", (corte,))
         self.db.x("DELETE FROM pc_metricas WHERE ts < ?", (corte,))
+        self.db.x("DELETE FROM pc_rede WHERE ts < ?", (corte,))
 
     def rodada(self):
         # PCs do agente (so registro) sao pingados a cada intervalo_pcs; o resto a cada rodada
@@ -951,6 +968,11 @@ def criar_handler(app: App):
                 return self._json(d)
             if p == ["api", "programas"]:
                 return self._json(buscar_programas(app.db, (qs.get("q") or [""])[0]))
+            if p == ["api", "auditoria"]:
+                return self._json(dados_auditoria(app.db, qs))
+            if u.path == "/auditoria.csv":
+                return self._resp(200, csv_auditoria(dados_auditoria(app.db, qs)), "text/csv; charset=utf-8",
+                                  {"Content-Disposition": f'attachment; filename="auditoria_pcs_{date.today()}.csv"'})
             if u.path == "/saude_pcs.csv":
                 return self._resp(200, csv_saude(dados_saude(app.db, app.cfg)), "text/csv; charset=utf-8",
                                   {"Content-Disposition": f'attachment; filename="saude_pcs_{date.today()}.csv"'})
@@ -1343,6 +1365,53 @@ def _liberar_ip(con, ip, dono_id):
     return True
 
 
+# v3.7: auditoria. (categoria, campo do envio, nome no painel). Programas ficam em pc_apps_eventos.
+CAMPOS_AUDITORIA = (
+    ("identificacao", "hostname", "Nome do PC"), ("identificacao", "usuario", "Usuario logado"),
+    ("identificacao", "dominio", "Dominio"), ("identificacao", "anydesk", "AnyDesk"),
+    ("identificacao", "agente_versao", "Versao do agente"),
+    ("sistema", "so", "Windows"), ("sistema", "versao", "Versao do Windows"), ("sistema", "build", "Build"),
+    ("sistema", "arquitetura", "Arquitetura"),
+    ("hardware", "fabricante", "Fabricante"), ("hardware", "modelo", "Modelo"), ("hardware", "serie", "Numero de serie"),
+    ("hardware", "cpu", "Processador"), ("hardware", "nucleos", "Nucleos"), ("hardware", "threads", "Threads"),
+    ("hardware", "ram_gb", "Memoria RAM"), ("hardware", "discos", "Discos"),
+    ("rede", "ip", "IP"), ("rede", "mascara", "Mascara"), ("rede", "gateway", "Gateway"), ("rede", "mac", "MAC"),
+    ("rede", "dns", "DNS"))
+CATEGORIAS_AUDITORIA = ("identificacao", "sistema", "hardware", "rede", "programas")
+
+
+def _valor_auditoria(campo, v):
+    if v is None or v == "" or v == []:
+        return ""
+    if campo == "ram_gb":
+        return num_br(v, 1).replace(",0", "") + " GB"
+    if campo == "discos":
+        return " + ".join(sorted(f"{d.get('tipo') or 'disco'} {d.get('tamanho_gb')} GB ({d.get('modelo') or '?'})"
+                                 for d in v if isinstance(d, dict)))
+    if campo == "dns":
+        return ", ".join(str(x) for x in v)
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    return str(v)
+
+
+def diferencas_inventario(antes, depois):
+    """O que mudou entre o cadastro guardado e o envio novo: [(categoria, campo, antes, depois)].
+    Campo que o agente antigo nao mandava nao conta como mudanca: nao existia no cadastro guardado, ou estava
+    vazio e passou a vir junto com a troca de versao do agente (ex. AnyDesk ao passar da 1.2 para a 1.3)."""
+    r = []
+    trocou_agente = antes.get("agente_versao") != depois.get("agente_versao")
+    for cat, campo, rotulo in CAMPOS_AUDITORIA:
+        if campo not in antes or campo not in depois:
+            continue
+        a, b = _valor_auditoria(campo, antes[campo]), _valor_auditoria(campo, depois[campo])
+        if a == "" and trocou_agente and campo != "agente_versao":
+            continue
+        if a != b:
+            r.append((cat, rotulo, a[:300], b[:300]))
+    return r
+
+
 def receber_inventario(db, d, ip_origem, reprocessar=False):
     """Grava o que o agente mandou. Devolve a resposta para o agente."""
     ts = agora()
@@ -1391,6 +1460,10 @@ def receber_inventario(db, d, ip_origem, reprocessar=False):
             hid = host["id"] if host is not None else None
             if inv:
                 mudou = inv["dados"] != dados_json
+                if mudou and not reprocessar:
+                    for cat, campo, antes, depois in diferencas_inventario(json.loads(inv["dados"]), d):
+                        con.execute("INSERT INTO pc_auditoria (inv_id, ts, categoria, campo, antes, depois) "
+                                    "VALUES (?,?,?,?,?,?)", (inv["id"], ts, cat, campo, antes, depois))
                 con.execute("UPDATE inventario SET host_id=?, dados=?, hostname=?, usuario=?, ip=?, gateway=?, "
                             "instalacao=?, ip_desatualizado=?, ultima_mudanca=?, ultimo_envio=?, origem_ip=? WHERE id=?",
                             (hid, dados_json, d["hostname"], d["usuario"], ip, d["gateway"], d["instalacao"], ip_desat,
@@ -1564,7 +1637,8 @@ def servidor_do_agente(handler):
 
 
 # ---------------------------------------------------------------- monitoramento dos PCs (v3.3)
-TABELAS_PC = ("pc_volumes", "pc_volumes_dia", "pc_metricas", "pc_ram_dia", "pc_apps", "pc_apps_eventos")
+TABELAS_PC = ("pc_volumes", "pc_volumes_dia", "pc_metricas", "pc_ram_dia", "pc_apps", "pc_apps_eventos",
+              "pc_rede", "pc_rede_dia", "pc_auditoria")
 RE_DATA = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -1624,8 +1698,21 @@ def validar_monitoramento(d):
             if x["chave"] not in vistos:
                 vistos.add(x["chave"])
                 apps.append(x)
-    return dict(volumes=vols, memoria=ram, processos=procs, apps=apps,
+    return dict(volumes=vols, memoria=ram, processos=procs, apps=apps, rede=_validar_rede(m.get("rede")),
                 apps_hash=_txt(m.get("apps_hash"), 64), apps_qtd=int(_num(m.get("apps_qtd"), 0, 1e6) or 0))
+
+
+def _validar_rede(r):
+    """Bytes recebidos/enviados no periodo (agente 1.4). None se faltar ou nao fizer sentido."""
+    if not isinstance(r, dict):
+        return None
+    seg = _num(r.get("segundos"), 30, 86400 * 7)
+    rx, tx = _num(r.get("rx_bytes"), 0, 1e15), _num(r.get("tx_bytes"), 0, 1e15)
+    if not seg or rx is None or tx is None or max(rx, tx) * 8 / 1e6 / seg > 100000:  # acima de 100 Gbps: lixo
+        return None
+    return dict(placa=_txt(r.get("placa"), 120), seg=int(round(seg)), rx_mb=round(rx / 1e6, 3), tx_mb=round(tx / 1e6, 3),
+                rx_pico=round(_num(r.get("rx_pico_mbps"), 0, 100000) or 0, 3),
+                tx_pico=round(_num(r.get("tx_pico_mbps"), 0, 100000) or 0, 3))
 
 
 def _diferenca_apps(antigos, novos):
@@ -1684,6 +1771,17 @@ def gravar_monitoramento(db, inv_id, m, ts=None):
                 con.execute("INSERT INTO pc_ram_dia (inv_id, dia, soma, n, max_pct) VALUES (?,?,?,1,?) "
                             "ON CONFLICT (inv_id, dia) DO UPDATE SET soma=soma+excluded.soma, n=n+1, "
                             "max_pct=MAX(pc_ram_dia.max_pct, excluded.max_pct)", (inv_id, dia, ram_pct, ram_pct))
+            rede = m.get("rede")
+            if rede:
+                con.execute("INSERT OR REPLACE INTO pc_rede (inv_id, ts, seg, rx_mb, tx_mb, rx_pico, tx_pico) "
+                            "VALUES (?,?,?,?,?,?,?)", (inv_id, ts, rede["seg"], rede["rx_mb"], rede["tx_mb"],
+                                                      rede["rx_pico"], rede["tx_pico"]))
+                con.execute("INSERT INTO pc_rede_dia (inv_id, dia, seg, rx_mb, tx_mb, rx_pico, tx_pico) "
+                            "VALUES (?,?,?,?,?,?,?) ON CONFLICT (inv_id, dia) DO UPDATE SET seg=seg+excluded.seg, "
+                            "rx_mb=rx_mb+excluded.rx_mb, tx_mb=tx_mb+excluded.tx_mb, "
+                            "rx_pico=MAX(pc_rede_dia.rx_pico, excluded.rx_pico), "
+                            "tx_pico=MAX(pc_rede_dia.tx_pico, excluded.tx_pico)",
+                            (inv_id, dia, rede["seg"], rede["rx_mb"], rede["tx_mb"], rede["rx_pico"], rede["tx_pico"]))
             apps_qtd = m["apps_qtd"]
             if m["apps"] is not None:
                 antigos = {r["chave"]: dict(r) for r in con.execute(
@@ -1707,7 +1805,8 @@ def gravar_monitoramento(db, inv_id, m, ts=None):
                 apps_qtd = len(novos)
             elif m["apps_hash"] and inv is not None and m["apps_hash"] != inv["apps_hash"]:
                 pedir = True
-            foto = dict(memoria=m["memoria"], ram_pct=ram_pct, processos=m["processos"], apps_qtd=apps_qtd)
+            foto = dict(memoria=m["memoria"], ram_pct=ram_pct, processos=m["processos"], apps_qtd=apps_qtd,
+                        placa_rede=rede["placa"] if rede else (json.loads(inv["mon"]).get("placa_rede") if inv and inv["mon"] else None))
             con.execute("UPDATE inventario SET mon=?, mon_ts=? WHERE id=?",
                         (json.dumps(foto, ensure_ascii=False), ts, inv_id))
             con.execute("COMMIT")
@@ -1784,6 +1883,27 @@ def _linhas_saude(db, where="", args=()):
                 "LEFT JOIN filiais f ON f.id=h.filial_id " + where, args)
 
 
+def _mbps(mb, seg):
+    return round(mb * 8 / seg, 3) if seg else None
+
+
+def rede_resumo(db, inv_id=None):
+    """Por PC: media de download/upload da ultima hora (Mbps) e total/pico das ultimas 24 h."""
+    agora_dt = datetime.now()
+    f, a = (" AND inv_id=?", [inv_id]) if inv_id else ("", [])
+    r1 = {r["inv_id"]: r for r in db.q("SELECT inv_id, SUM(seg) s, SUM(rx_mb) rx, SUM(tx_mb) tx FROM pc_rede "
+                                        "WHERE ts >= ?" + f + " GROUP BY inv_id",
+                                        [(agora_dt - timedelta(hours=1)).strftime(FMT)] + a)}
+    res = {}
+    for r in db.q("SELECT inv_id, SUM(rx_mb) rx, SUM(tx_mb) tx, MAX(rx_pico) prx, MAX(tx_pico) ptx, MAX(ts) ult "
+                  "FROM pc_rede WHERE ts >= ?" + f + " GROUP BY inv_id", [(agora_dt - timedelta(hours=24)).strftime(FMT)] + a):
+        h = r1.get(r["inv_id"])
+        res[r["inv_id"]] = dict(rx_mbps_1h=_mbps(h["rx"], h["s"]) if h else None, tx_mbps_1h=_mbps(h["tx"], h["s"]) if h else None,
+                                rx_gb_24h=round(r["rx"] / 1000, 4), tx_gb_24h=round(r["tx"] / 1000, 4),
+                                rx_pico_24h=r["prx"], tx_pico_24h=r["ptx"], ultimo=r["ult"])
+    return res
+
+
 def dados_saude(db, cfg):
     agora_dt = datetime.now()
     vols = {}
@@ -1793,6 +1913,9 @@ def dados_saude(db, cfg):
     media1h = {r["inv_id"]: r["m"] for r in db.q("SELECT inv_id, AVG(ram_pct) m FROM pc_metricas WHERE ts >= ? "
                                                   "AND ram_pct IS NOT NULL GROUP BY inv_id", (corte,))}
     itens = [_item_saude(r, vols.get(r["id"], []), media1h, cfg, agora_dt) for r in _linhas_saude(db)]
+    rede = rede_resumo(db)
+    for x in itens:
+        x["rede"] = rede.get(x["id"])
     itens.sort(key=lambda x: (-NIVEIS[x["nivel"]], -max((v["pct"] for v in x["volumes"]), default=0),
                               (x["hostname"] or "").lower()))
     todos_vols = [v for x in itens for v in x["volumes"]]
@@ -1865,16 +1988,82 @@ def dados_saude_pc(db, cfg, inv_id, qs):
                  (inv_id, ini_ram))
     ram_dia = [dict(dia=r["dia"], media=round(r["soma"] / r["n"], 1), max=r["max_pct"]) for r in db.q(
         "SELECT dia, soma, n, max_pct FROM pc_ram_dia WHERE inv_id=? AND dia >= ? ORDER BY dia", (inv_id, ini))]
+    it["rede"] = rede_resumo(db, inv_id).get(inv_id)
+    rede_serie = [dict(ts=r["ts"], rx=_mbps(r["rx_mb"], r["seg"]), tx=_mbps(r["tx_mb"], r["seg"]), rx_pico=r["rx_pico"],
+                       tx_pico=r["tx_pico"]) for r in db.q(
+        "SELECT ts, seg, rx_mb, tx_mb, rx_pico, tx_pico FROM pc_rede WHERE inv_id=? AND ts >= ? ORDER BY ts", (inv_id, ini_ram))]
+    rede_dia = [dict(dia=r["dia"], rx_gb=round(r["rx_mb"] / 1000, 4), tx_gb=round(r["tx_mb"] / 1000, 4),
+                     rx_media=_mbps(r["rx_mb"], r["seg"]), tx_media=_mbps(r["tx_mb"], r["seg"]), rx_pico=r["rx_pico"],
+                     tx_pico=r["tx_pico"]) for r in db.q(
+        "SELECT * FROM pc_rede_dia WHERE inv_id=? AND dia >= ? ORDER BY dia", (inv_id, ini))]
     apps = db.q("SELECT nome, versao, fabricante, instalado_em, escopo, visto_desde FROM pc_apps WHERE inv_id=? "
                 "ORDER BY nome COLLATE NOCASE", (inv_id,))
     eventos = db.q("SELECT ts, tipo, nome, versao_antes, versao, fabricante FROM pc_apps_eventos WHERE inv_id=? "
                    "ORDER BY ts DESC, id DESC LIMIT 500", (inv_id,))
     dados = json.loads(linhas[0]["dados"])
+    it.update(rede_serie=rede_serie, rede_dia=rede_dia,
+              placa_rede=(json.loads(linhas[0]["mon"]) or {}).get("placa_rede") if linhas[0].get("mon") else None)
     it.update(historico=hist, dias=dias, horas=horas, ram_serie=serie, ram_dia=ram_dia, apps=apps,
               eventos_apps=eventos, limites=_limites(cfg),
               pc=dict(fabricante=dados.get("fabricante"), modelo=dados.get("modelo"), so=dados.get("so"),
                       cpu=dados.get("cpu"), ram_gb=dados.get("ram_gb"), ip=dados.get("ip")))
     return it
+
+
+TIPOS_PROGRAMA = {"instalado": "Programa instalado", "removido": "Programa removido",
+                  "atualizado": "Programa atualizado"}
+
+
+def dados_auditoria(db, qs):
+    """Historico de alteracoes (pc_auditoria) junto com instalacao/remocao/atualizacao de programas
+    (pc_apps_eventos, que ja existia: nada gravado duas vezes). Mais novo primeiro."""
+    g = lambda k, padrao="": (qs.get(k) or [padrao])[0]
+    try:
+        dias = min(3650, max(1, int(g("dias", "30"))))
+    except ValueError:
+        dias = 30
+    iid, cat, q = g("id"), g("categoria"), g("q").strip().lower()
+    ini = (datetime.now() - timedelta(days=dias)).strftime(FMT)
+    base = (" JOIN inventario i ON i.id={t}.inv_id LEFT JOIN hosts h ON h.id=i.host_id "
+            "LEFT JOIN filiais f ON f.id=h.filial_id WHERE {t}.ts >= ?")
+    f_pc, a_pc = (" AND {t}.inv_id=?", [int(iid)]) if iid.isdigit() else ("", [])
+    itens = []
+    if cat in ("", "identificacao", "sistema", "hardware", "rede"):
+        sql = ("SELECT a.id, a.ts, a.inv_id, a.categoria, a.campo, a.antes, a.depois, i.hostname, f.nome filial "
+               "FROM pc_auditoria a" + base.format(t="a") + f_pc.format(t="a") + (" AND a.categoria=?" if cat else "")
+               + " ORDER BY a.ts DESC, a.id DESC LIMIT 20000")
+        itens += db.q(sql, [ini] + a_pc + ([cat] if cat else []))
+    if cat in ("", "programas"):
+        sql = ("SELECT e.id, e.ts, e.inv_id, e.tipo, e.nome, e.versao_antes, e.versao, i.hostname, f.nome filial "
+               "FROM pc_apps_eventos e" + base.format(t="e") + f_pc.format(t="e") + " ORDER BY e.ts DESC, e.id DESC LIMIT 20000")
+        for r in db.q(sql, [ini] + a_pc):
+            nome = r["nome"]
+            antes = f"{nome} {r['versao_antes']}".strip() if r["tipo"] != "instalado" else ""
+            depois = f"{nome} {r['versao']}".strip() if r["tipo"] != "removido" else ""
+            itens.append(dict(id=-r["id"], ts=r["ts"], inv_id=r["inv_id"], categoria="programas",
+                              campo=TIPOS_PROGRAMA.get(r["tipo"], r["tipo"]), antes=antes, depois=depois,
+                              hostname=r["hostname"], filial=r["filial"]))
+    if q:
+        itens = [x for x in itens if q in " ".join(str(x.get(k) or "") for k in
+                                                   ("hostname", "filial", "campo", "antes", "depois")).lower()]
+    itens.sort(key=lambda x: (x["ts"], x["id"]), reverse=True)
+    # contagem do periodo por categoria (para os quadros), sem o filtro de categoria e de busca
+    contagem = {c: 0 for c in CATEGORIAS_AUDITORIA}
+    for r in db.q("SELECT a.categoria c, COUNT(*) n FROM pc_auditoria a" + base.format(t="a") + f_pc.format(t="a")
+                  + " GROUP BY a.categoria", [ini] + a_pc):
+        contagem[r["c"]] = r["n"]
+    contagem["programas"] = db.q("SELECT COUNT(*) n FROM pc_apps_eventos e" + base.format(t="e")
+                                 + f_pc.format(t="e"), [ini] + a_pc)[0]["n"]
+    return dict(itens=itens[:3000], total=len(itens), dias=dias, categorias=CATEGORIAS_AUDITORIA, contagem=contagem)
+
+
+def csv_auditoria(d):
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(["Data", "PC", "Filial", "Categoria", "Alteracao", "Antes", "Depois"])
+    for x in d["itens"]:
+        w.writerow([x["ts"], x["hostname"], x["filial"] or "", x["categoria"], x["campo"], x["antes"], x["depois"]])
+    return ("\ufeff" + buf.getvalue()).encode("utf-8")
 
 
 def buscar_programas(db, q):
@@ -1899,14 +2088,17 @@ def csv_saude(sd):
     w = csv.writer(buf, delimiter=";")
     w.writerow(["PC", "Usuario", "Filial", "Situacao", "Unidade", "Rotulo", "Tipo", "Total (GB)", "Usado (GB)",
                 "Livre (GB)", "Ocupacao (%)", "Situacao do disco", "RAM total (GB)", "RAM em uso (%)",
-                "RAM media 1h (%)", "Programas", "Ultimo envio", "Alertas"])
+                "RAM media 1h (%)", "Programas", "Download media 1h (Mbps)", "Upload media 1h (Mbps)",
+                "Baixado 24h (GB)", "Enviado 24h (GB)", "Ultimo envio", "Alertas"])
     nomes = {"critico": "critico", "atencao": "atencao", "ok": "ok", "sem_dados": "sem dados"}
     for x in sd["itens"]:
         ram = x["ram"] or {}
+        rd = x.get("rede") or {}
         base = [x["hostname"], x["usuario"], x["filial"] or "(sem filial)", nomes[x["nivel"]]]
         fim = [num_br(ram["total_mb"] / 1024, 1) if ram else "", num_br(ram.get("pct"), 1),
                num_br(ram.get("media_1h"), 1), x["apps_qtd"] if x["apps_qtd"] is not None else "",
-               x["mon_ts"] or x["ultimo_envio"], " | ".join(a["texto"] for a in x["alertas"])]
+               num_br(rd.get("rx_mbps_1h"), 2), num_br(rd.get("tx_mbps_1h"), 2), num_br(rd.get("rx_gb_24h"), 3),
+               num_br(rd.get("tx_gb_24h"), 3), x["mon_ts"] or x["ultimo_envio"], " | ".join(a["texto"] for a in x["alertas"])]
         for v in x["volumes"] or [None]:
             if v:
                 w.writerow(base + [v["letra"], v["rotulo"], v["tipo"], num_br(v["total_gb"], 1), num_br(v["usado_gb"], 1),

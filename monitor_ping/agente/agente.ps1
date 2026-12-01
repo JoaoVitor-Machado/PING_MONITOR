@@ -17,11 +17,13 @@ param([switch]$Instalar, [switch]$Desinstalar, [switch]$Agora, [switch]$PosAtual
 # uma vez (o anterior fica em agente.ps1.anterior), roda a versao nova e, se ela falhar, volta sozinho.
 # AnyDesk (v1.3): so o numero do AnyDesk (ad.anynet.id do system.conf), para achar o PC no acesso
 # remoto. NAO le o service.conf (onde o AnyDesk guarda a senha de acesso sem confirmacao).
+# Rede (v1.4): so a QUANTIDADE de bytes recebidos/enviados pela placa de rede em uso (contador do
+# Windows), para o painel mostrar o consumo de download/upload. Nao le o conteudo nem os sites.
 # Desinstalar: desinstalar_agente.bat (como administrador) ou pelo painel do monitor.
 # Gerado pelo Monitor de Filiais em __GERADO__ para __SERVIDOR__
 # ============================================================================================
 $ErrorActionPreference = 'Stop'
-$AgenteVersao = '1.3'
+$AgenteVersao = '1.4'
 $Servidor = '__SERVIDOR__'
 $Chave = '__CHAVE__'
 $Pino = '__PINO__'
@@ -294,6 +296,45 @@ function Coletar-Apps {
     return $r
 }
 
+# ------------------------------------------------------------------------------- consumo de rede (v1.4)
+# Bytes recebidos/enviados pela placa da rota padrao (contadores do Windows, acumulados desde que a placa
+# ligou). A cada execucao (5 min) soma o trecho desde a execucao anterior; o envio leva o total do periodo
+# e o maior trecho (pico). Contador que voltou (reinicio, outra placa) ou intervalo fora do normal: o
+# trecho e descartado, nunca inventado.
+function Ler-Contadores-Rede {
+    try {
+        $rota = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop |
+            Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric } | Select-Object -First 1
+        if (-not $rota) { return $null }
+        # CIM direto (~0,2 s) em vez de Get-NetAdapter (~1 s para carregar o modulo a cada execucao)
+        $ad = Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetAdapter -Filter "InterfaceIndex=$([int]$rota.ifIndex)" -ErrorAction Stop | Select-Object -First 1
+        if (-not $ad) { return $null }
+        $nome = ([string]$ad.Name).Replace("'", "''")
+        $s = Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetAdapterStatisticsSettingData -Filter "Name='$nome'" -ErrorAction Stop | Select-Object -First 1
+        if (-not $s) { return $null }
+        return @{ placa = (Txt $ad.InterfaceDescription); rx = [double]$s.ReceivedBytes; tx = [double]$s.SentBytes; ts = Get-Date }
+    } catch { return $null }
+}
+
+function Amostrar-Rede($est) {
+    $c = Ler-Contadores-Rede
+    if (-not $c) { return }
+    try {
+        if ($est.rede_ts -and $est.rede_placa -eq $c.placa) {
+            $antes = [datetime]::Parse([string]$est.rede_ts, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
+            $seg = ($c.ts - $antes).TotalSeconds
+            $drx = $c.rx - [double]$est.rede_rx; $dtx = $c.tx - [double]$est.rede_tx
+            if ($seg -ge 30 -and $seg -le 1200 -and $drx -ge 0 -and $dtx -ge 0) {
+                $est.acc_rx = [double]$est.acc_rx + $drx; $est.acc_tx = [double]$est.acc_tx + $dtx
+                $est.acc_seg = [double]$est.acc_seg + $seg
+                $est.pico_rx = [math]::Max([double]$est.pico_rx, $drx * 8 / 1e6 / $seg)
+                $est.pico_tx = [math]::Max([double]$est.pico_tx, $dtx * 8 / 1e6 / $seg)
+            }
+        }
+    } catch {}
+    $est.rede_placa = $c.placa; $est.rede_rx = $c.rx; $est.rede_tx = $c.tx; $est.rede_ts = $c.ts.ToString('o')
+}
+
 function Hash-Texto([string]$Texto) {
     $sha = [Security.Cryptography.SHA256]::Create()
     return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Texto))).Replace('-', '')
@@ -334,7 +375,9 @@ function Enviar([string]$Json) {
 
 function Ler-Estado {
     $e = [ordered]@{ hash = ''; ultimo_ok = ''; falhas = 0; apps_hash = ''; intervalo = $IntervaloPadraoMin; forcar = $false
-                     atualizacao = ''; recusada_versao = ''; recusada_ate = '' }
+                     atualizacao = ''; recusada_versao = ''; recusada_ate = ''
+                     rede_placa = ''; rede_rx = 0; rede_tx = 0; rede_ts = ''; acc_rx = 0; acc_tx = 0; acc_seg = 0
+                     pico_rx = 0; pico_tx = 0 }
     try {
         if (Test-Path $ArqEstado) {
             $j = Get-Content $ArqEstado -Raw | ConvertFrom-Json
@@ -361,6 +404,7 @@ function Remover-Agente([string]$Motivo) {
 
 function Executar-Coleta([bool]$Forcar) {
     $est = Ler-Estado
+    Amostrar-Rede $est   # a cada execucao (5 min), mesmo quando nao vai enviar
     $dados = Coletar
     $dados.atualizacao = [string]$est.atualizacao   # resultado da ultima atualizacao automatica (aparece no painel)
     $hash = Hash-Texto ($dados | ConvertTo-Json -Depth 5 -Compress)
@@ -373,7 +417,10 @@ function Executar-Coleta([bool]$Forcar) {
         $boot = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
         if ($boot -is [datetime] -and $est.ultimo_ok) { $ligouAgora = [datetime]$est.ultimo_ok -lt $boot }
     } catch {}
-    if (-not $Forcar -and -not $est.forcar -and -not $ligouAgora -and $est.hash -eq $hash -and -not $vencido -and [int]$est.falhas -eq 0) { return $null }
+    if (-not $Forcar -and -not $est.forcar -and -not $ligouAgora -and $est.hash -eq $hash -and -not $vencido -and [int]$est.falhas -eq 0) {
+        Gravar-Estado $est   # guarda a amostra de rede
+        return $null
+    }
 
     # disco, memoria e processos vao em todo envio; a lista de programas so quando mudou (ou o servidor pediu)
     $apps = @(Coletar-Apps)
@@ -381,6 +428,11 @@ function Executar-Coleta([bool]$Forcar) {
     $mon = [ordered]@{ volumes = @(Coletar-Volumes); memoria = Coletar-Memoria; processos = @(Coletar-Processos)
                        apps_hash = $appsHash; apps_qtd = $apps.Count }
     if ($appsHash -ne $est.apps_hash) { $mon.apps = $apps }
+    if ([double]$est.acc_seg -gt 0) {
+        $mon.rede = [ordered]@{ placa = $est.rede_placa; segundos = [math]::Round([double]$est.acc_seg)
+                                rx_bytes = [double]$est.acc_rx; tx_bytes = [double]$est.acc_tx
+                                rx_pico_mbps = [math]::Round([double]$est.pico_rx, 3); tx_pico_mbps = [math]::Round([double]$est.pico_tx, 3) }
+    }
     $dados.monitoramento = $mon
     $json = $dados | ConvertTo-Json -Depth 6 -Compress
     try {
@@ -397,6 +449,7 @@ function Executar-Coleta([bool]$Forcar) {
     $falhasAntes = [int]$est.falhas
     $hashAntes = $est.hash
     $est.hash = $hash; $est.ultimo_ok = Get-Date -Format 's'; $est.falhas = 0; $est.forcar = $false
+    $est.acc_rx = 0; $est.acc_tx = 0; $est.acc_seg = 0; $est.pico_rx = 0; $est.pico_tx = 0   # periodo de rede entregue
     if ($mon.Contains('apps')) {
         $est.apps_hash = $appsHash
         Escrever-Log "Lista de programas instalados enviada ($($apps.Count) programas)."

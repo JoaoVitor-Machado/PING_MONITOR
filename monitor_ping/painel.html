@@ -306,7 +306,7 @@ body.tv #alarme{top:0}
 <div id="splash"><img alt="" class="logo"><span>Monitor de Filiais</span></div>
 <header>
   <div class="marca" onclick="location.hash='#/'"><img alt="QLD" class="logo"><div><b>Monitor de Filiais</b><small id="ver">QLD</small></div></div>
-  <nav><a href="#/" data-r="geral">Visao geral</a><a href="#/mapa" data-r="mapa">Mapa</a><a href="#/relatorio" data-r="relatorio">Relatorio</a><a href="#/inventario" data-r="inventario">Inventario</a><a href="#/saude" data-r="saude">Saude dos PCs</a><a href="#/cadastro" data-r="cadastro">Cadastro</a></nav>
+  <nav><a href="#/" data-r="geral">Visao geral</a><a href="#/mapa" data-r="mapa">Mapa</a><a href="#/relatorio" data-r="relatorio">Relatorio</a><a href="#/inventario" data-r="inventario">Inventario</a><a href="#/saude" data-r="saude">Saude dos PCs</a><a href="#/auditoria" data-r="auditoria">Auditoria</a><a href="#/cadastro" data-r="cadastro">Cadastro</a></nav>
   <div class="dir">
     <span id="anel" title="proxima atualizacao"></span>
     <span id="relogio"></span>
@@ -821,7 +821,7 @@ async function abrirPaleta(){
 function fecharPaleta(){$('#paleta').classList.remove('on')}
 function filtrarPaleta(){
   const q=$('#pInput').value.trim().toLowerCase(),F=(cacheGeral&&cacheGeral.filiais)||[];
-  const itens=[{t:'Visao geral',s:'pagina',h:'#/'},{t:'Mapa da rede',s:'pagina',h:'#/mapa'},{t:'Relatorio',s:'pagina',h:'#/relatorio'},{t:'Inventario de PCs',s:'pagina',h:'#/inventario'},{t:'Saude dos PCs (disco, memoria, programas)',s:'pagina',h:'#/saude'},{t:'Cadastro',s:'pagina',h:'#/cadastro'},{t:'Modo TV',s:'tela cheia',fn:entrarTV}];
+  const itens=[{t:'Visao geral',s:'pagina',h:'#/'},{t:'Mapa da rede',s:'pagina',h:'#/mapa'},{t:'Relatorio',s:'pagina',h:'#/relatorio'},{t:'Inventario de PCs',s:'pagina',h:'#/inventario'},{t:'Saude dos PCs (disco, memoria, rede, programas)',s:'pagina',h:'#/saude'},{t:'Auditoria (o que mudou nos PCs)',s:'pagina',h:'#/auditoria'},{t:'Cadastro',s:'pagina',h:'#/cadastro'},{t:'Modo TV',s:'tela cheia',fn:entrarTV}];
   F.forEach(f=>{itens.push({t:f.nome,s:'filial · '+(f.operadora||'')+(f.principal?' · '+f.principal.endereco:''),h:'#/filial/'+f.id,st:f.status});
     f.dispositivos.forEach(x=>itens.push({t:nomeDisp(x),s:f.nome+' · '+x.endereco,h:'#/filial/'+f.id,hid:x.id,fid:f.id,st:x.status}))});
   pItens=(q?itens.filter(x=>(x.t+' '+x.s).toLowerCase().includes(q)):itens).slice(0,40);pSel=0;desenharPaleta();
@@ -934,6 +934,8 @@ const winCurto=s=>(s||'').replace(/^Microsoft\s+/,'');
 const gb=v=>v==null?'':fmt(v,v%1?1:0).replace(',0','')+' GB';
 const discosTxt=ds=>(ds||[]).map(d=>`${d.tamanho_gb} GB ${d.tipo||''}`.trim()).join(' + ');
 // AnyDesk (agente 1.3+): numero em grupos de 3 como o AnyDesk mostra; copiar funciona tambem em http (sem clipboard API)
+// agente 1.0 e 1.1 nao tem atualizacao automatica (comecou na 1.2): so o .bat atualiza
+const semAuto=v=>!!v&&verMenor(v,'1.2');
 const adFmt=v=>String(v||'').replace(/\B(?=(\d{3})+(?!\d))/g,' ');
 const verMenor=(a,b)=>{const x=String(a||'0').split('.').map(Number),y=String(b).split('.').map(Number);for(let k=0;k<Math.max(x.length,y.length);k++){if((x[k]||0)!=(y[k]||0))return (x[k]||0)<(y[k]||0)}return false};
 function copiar(txt){const t=el('textarea',{style:'position:fixed;opacity:0'});t.value=txt;document.body.append(t);t.select();let ok=false;try{ok=document.execCommand('copy')}catch(e){}t.remove();
@@ -959,7 +961,8 @@ function detalheInventario(i,aoMudar){
       campo('Discos',(x.discos||[]).map(d=>`${d.modelo} · ${d.tamanho_gb} GB${d.tipo?' '+d.tipo:''}`).join(' | ')),
       campo('AnyDesk',campoAnyDesk(x)),campo('IP / mascara',(i.ip||'')+' / '+(x.mascara||'')),campo('Gateway',i.gateway),campo('MAC',x.mac),campo('DNS',(x.dns||[]).join(', ')),
       campo('Identificador',i.maquina),campo('Primeiro envio',dh(i.primeiro_envio)),campo('Ultima mudanca nos dados',dh(i.ultima_mudanca)),campo('Ultimo envio',dh(i.ultimo_envio)+' ('+haQuanto(i.ultimo_envio)+')'),
-      campo('Versao do agente',x.agente_versao),campo('Ultima atualizacao automatica',x.atualizacao||'nenhuma ainda')),
+      campo('Versao do agente',x.agente_versao),campo('Ultima atualizacao automatica',x.atualizacao||(semAuto(x.agente_versao)?'o agente '+x.agente_versao+' nao se atualiza sozinho: rode o .bat do Cadastro uma vez neste PC':'nenhuma ainda'))),
+    blocoAuditoriaPC(i),
     el('div',{style:'display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center'},
       i.host_id&&i.filial_id?el('a',{href:'#/filial/'+i.filial_id,onclick:()=>{estado.disp[i.filial_id]=i.host_id}},el('button',{class:'l',text:'Abrir na filial (graficos de ping)'})):null,bD,bR,
       i.desinstalar?el('span',{class:'tag r',text:'desinstalacao pendente: sai no proximo envio'}):null));
@@ -980,14 +983,14 @@ async function telaInventario(){
   const filiais=[...new Map(I.filter(i=>i.filial_id).map(i=>[i.filial_id,i.filial])).entries()].sort((a,b)=>a[1].localeCompare(b[1]));
   const parados=I.filter(i=>haDias(i.ultimo_envio)>=1),semFilial=I.filter(i=>!i.host_id);
   const k=(v,t,ruim,fn)=>el('div',{class:'kpi'+(ruim?' ruim':''),style:fn?'cursor:pointer':null,onclick:fn},el('b',{text:v}),el('span',{text:t}));
-  const filtros=[['todos','Todos',I.length],['parados','Parados ha mais de 1 dia',parados.length],['semfilial','Gateway sem filial',semFilial.length],['ipdes','IP desatualizado',I.filter(i=>i.ip_desatualizado).length],['desinst','Desinstalacao pendente',I.filter(i=>i.desinstalar).length],['desat','Agente desatualizado',I.filter(desat).length]];
+  const filtros=[['todos','Todos',I.length],['parados','Parados ha mais de 1 dia',parados.length],['semfilial','Gateway sem filial',semFilial.length],['ipdes','IP desatualizado',I.filter(i=>i.ip_desatualizado).length],['desinst','Desinstalacao pendente',I.filter(i=>i.desinstalar).length],['desat','Agente desatualizado',I.filter(desat).length],['bat','Precisa rodar o .bat',I.filter(i=>semAuto(i.dados.agente_versao)).length]];
   const filtro=estado.invFiltro||'todos';
   const busca=el('input',{placeholder:'🔍 PC, usuario, IP, serie, AnyDesk, modelo...',value:estado.invBusca||''});
   const selF=el('select',{},el('option',{value:'',text:'Todas as filiais'}),...filiais.map(([id,n])=>el('option',{value:id,text:n,selected:String(estado.invFilial||'')==String(id)})));
   const tb=el('tbody');
   function desenhar(){
     const q=(estado.invBusca||'').trim().toLowerCase(),fs=estado.invFilial||'';
-    const lista=I.filter(i=>(filtro=='todos'||(filtro=='parados'&&haDias(i.ultimo_envio)>=1)||(filtro=='semfilial'&&!i.host_id)||(filtro=='ipdes'&&i.ip_desatualizado)||(filtro=='desinst'&&i.desinstalar)||(filtro=='desat'&&desat(i)))
+    const lista=I.filter(i=>(filtro=='todos'||(filtro=='parados'&&haDias(i.ultimo_envio)>=1)||(filtro=='semfilial'&&!i.host_id)||(filtro=='ipdes'&&i.ip_desatualizado)||(filtro=='desinst'&&i.desinstalar)||(filtro=='desat'&&desat(i))||(filtro=='bat'&&semAuto(i.dados.agente_versao)))
       &&(!fs||String(i.filial_id)==String(fs))
       &&(!q||[i.hostname,i.usuario,i.ip,i.gateway,i.filial,i.dados.serie,i.dados.modelo,i.dados.fabricante,i.dados.mac,i.dados.cpu,i.dados.so].some(v=>(v||'').toLowerCase().includes(q))
         ||(/\d/.test(q)&&!!i.dados.anydesk&&i.dados.anydesk.includes(q.replace(/\s/g,'')))));
@@ -995,7 +998,7 @@ async function telaInventario(){
     for(const i of lista){const x=i.dados,par=haDias(i.ultimo_envio)>=1;
       const tr=el('tr',{class:'clic'+(abertos.has(i.id)?' sel':''),onclick:()=>{abertos.has(i.id)?abertos.delete(i.id):abertos.add(i.id);desenhar()}},
         el('td',{},el('span',{class:'dot',style:'background:'+(i.status?corStatus(i.status):'#3a5269'),title:i.status?'ping: '+i.status:'sem filial: nao e pingado'})),
-        el('td',{},el('b',{text:i.hostname}),el('span',{class:'tag'+(desat(i)?' a':''),title:desat(i)?'agente '+i.dados.agente_versao+'; publicada no servidor: '+pub+(d.agente.atualizar?' (atualiza sozinho no proximo envio)':' (atualizacao automatica desligada: rodar o .bat)'):'agente na versao publicada',text:'v'+(i.dados.agente_versao||'?')}),/falhou/.test(i.dados.atualizacao||'')?el('span',{class:'tag r',title:i.dados.atualizacao,text:'atualizacao falhou'}):null,i.desinstalar?el('span',{class:'tag r',text:'desinstalando'}):null,i.ip_desatualizado?el('span',{class:'tag a',text:'IP desatualizado'}):null,el('small',{text:[x.fabricante,x.modelo].filter(Boolean).join(' ')})),
+        el('td',{},el('b',{text:i.hostname}),el('span',{class:'tag'+(desat(i)?' a':''),title:!desat(i)?'agente na versao publicada':semAuto(i.dados.agente_versao)?'agente '+i.dados.agente_versao+' nao tem atualizacao automatica (comecou na 1.2): rode o .bat do Cadastro uma vez neste PC; depois ele se atualiza sozinho':'agente '+i.dados.agente_versao+'; publicada no servidor: '+pub+(d.agente.atualizar?' (atualiza sozinho no proximo envio)':' (atualizacao automatica desligada: rodar o .bat)'),text:'v'+(i.dados.agente_versao||'?')}),pub&&semAuto(i.dados.agente_versao)?el('span',{class:'tag r',title:'este agente nao se atualiza sozinho',text:'rodar o .bat'}):null,/falhou/.test(i.dados.atualizacao||'')?el('span',{class:'tag r',title:i.dados.atualizacao,text:'atualizacao falhou'}):null,i.desinstalar?el('span',{class:'tag r',text:'desinstalando'}):null,i.ip_desatualizado?el('span',{class:'tag a',text:'IP desatualizado'}):null,el('small',{text:[x.fabricante,x.modelo].filter(Boolean).join(' ')})),
         el('td',{text:i.usuario||'—'}),
         el('td',{},i.filial?el('span',{text:i.filial}):el('span',{class:'abaixo',text:'sem filial'}),el('small',{text:'gw '+(i.gateway||'-')})),
         el('td',{},el('span',{text:i.ip}),el('small',{text:x.mac||''})),
@@ -1029,6 +1032,7 @@ function cartaoAgente(inv){
     el('div',{class:'info',style:'margin-bottom:10px'},
       el('div',{},el('span',{text:'Versao publicada no servidor (agente.ps1)'}),ag.versao_publicada||'sem versao'),
       el('div',{},el('span',{text:'Atualizacao automatica'}),ag.atualizar?'ligada':'desligada ([inventario] atualizar_agentes)'),
+      el('div',{},el('span',{text:'Precisam rodar o .bat (agente 1.0/1.1, sem atualizacao automatica)'}),String(inv.itens.filter(i=>semAuto(i.dados.agente_versao)).length)),
       el('div',{},el('span',{text:'PCs por versao'}),Object.entries(inv.itens.reduce((a,i)=>{const v=i.dados.agente_versao||'?';a[v]=(a[v]||0)+1;return a},{})).sort().map(([v,n])=>v+': '+n+(v==ag.versao_publicada?' (ok)':'')).join(' · ')||'-')),
     ag.ativo?el('div',{class:'info'},el('div',{},el('span',{text:'Os PCs enviam para'}),'https://'+ag.endereco+':'+ag.porta),el('div',{},el('span',{text:'Certificado (SHA-256)'}),el('span',{class:'mut',style:'font-family:Consolas,monospace;font-size:12px',title:ag.impressao,text:ag.impressao.slice(0,23)+'...'})),el('div',{},el('span',{text:'Se a filial nao achar esse nome'}),'coloque o IP em [inventario] endereco_agentes no config.ini e baixe o .bat de novo'))
       :el('p',{class:'msg',text:'A porta dos agentes esta desligada ou com erro: veja o monitor.log e [inventario] porta_agente no config.ini.'}),
@@ -1057,12 +1061,77 @@ async function cartaoGatewaysFilial(f){
     el('p',{class:'peq mut',style:'margin:0',text:'O IP do roteador principal ja vale. Acrescente outros se os PCs desta filial usam outro gateway (ex. firewall, outra VLAN).'}),lista,el('div',{style:'display:flex;gap:8px;align-items:center;flex-wrap:wrap'},inp,b,msg));
 }
 
+// ================================================================ AUDITORIA (o que mudou em cada PC)
+const NOME_CAT={identificacao:'identificacao',sistema:'Windows',hardware:'hardware',rede:'rede',programas:'programas'};
+const COR_CAT={identificacao:'#7fc3f2',sistema:'#c58af2',hardware:'#f2a33a',rede:'#5fd38a',programas:'#2b8fd6'};
+function textoAuditoria(x){
+  if(x.categoria=='programas')return x.antes&&x.depois?x.antes+' → '+x.depois:(x.depois||x.antes);
+  return (x.antes||'(vazio)')+' → '+(x.depois||'(vazio)');
+}
+function linhaAuditoria(x,comPC){
+  return el('div',{class:'evt'},el('span',{class:'mut',style:'min-width:86px',text:dh(x.ts)}),
+    el('span',{class:'tag',style:'border-color:'+COR_CAT[x.categoria]+';color:'+COR_CAT[x.categoria],text:NOME_CAT[x.categoria]||x.categoria}),
+    comPC?el('a',{href:'#/saude/'+x.inv_id,style:'min-width:110px;color:var(--pri-ll)',text:x.hostname}):null,
+    el('span',{},el('b',{text:x.campo+': '}),el('span',{text:textoAuditoria(x)})));
+}
+function blocoAuditoriaPC(i){
+  const box=el('div',{style:'margin-top:14px'},el('div',{class:'gtit',text:'Historico de alteracoes'}),el('p',{class:'mut peq',text:'carregando...'}));
+  api('GET','/api/auditoria?dias=3650&id='+i.id).then(r=>{
+    const L=r.itens;
+    box.replaceChildren(el('div',{class:'gtit'},'Historico de alteracoes ',el('span',{class:'mut peq',text:L.length?L.length+' alteracao(oes) · mais novas primeiro':''}),
+      el('a',{href:'#/auditoria',style:'margin-left:10px',onclick:ev=>{ev.stopPropagation();estado.audBusca=i.hostname}},el('button',{class:'l',style:'padding:2px 9px;font-size:12px',text:'Ver na Auditoria'}))));
+    if(!L.length)box.append(el('p',{class:'mut peq',text:'Nenhuma alteracao registrada desde a v3.7 (o primeiro envio e a base).'}));
+    for(const x of L.slice(0,40))box.append(linhaAuditoria(x,false));
+    if(L.length>40)box.append(el('p',{class:'mut peq',text:'... mais '+(L.length-40)+' na aba Auditoria.'}));
+  }).catch(e=>box.replaceChildren(el('p',{class:'msg peq',text:'Historico indisponivel: '+e.message})));
+  box.onclick=ev=>ev.stopPropagation();
+  return box;
+}
+async function telaAuditoria(){
+  const dias=estado.audDias||30,cat=estado.audCat||'';
+  const d=await api('GET','/api/auditoria?dias='+dias+(cat?'&categoria='+cat:''));
+  const I=d.itens;
+  const busca=el('input',{placeholder:'🔍 PC, filial, campo, valor (ex. RAM, 192.168...)',value:estado.audBusca||''});
+  const selD=el('select',{},...[[1,'ultimas 24 h'],[7,'7 dias'],[30,'30 dias'],[90,'90 dias'],[365,'1 ano'],[3650,'tudo']].map(([n,t])=>el('option',{value:n,text:t,selected:n==dias})));
+  selD.onchange=()=>{estado.audDias=+selD.value;telaAuditoria()};
+  const lista=el('div'),info=el('span',{class:'mut peq'});
+  const csv=el('a',{},el('button',{class:'p',text:'⬇ Excel (CSV)'}));
+  function desenhar(){
+    const q=(estado.audBusca||'').trim().toLowerCase();
+    const L=I.filter(x=>!q||[x.hostname,x.filial,x.campo,x.antes,x.depois].some(v=>(v||'').toLowerCase().includes(q)));
+    info.textContent=L.length+' alteracao(oes)'+(d.total>I.length?' (mostrando as '+I.length+' mais novas de '+d.total+')':'');
+    csv.href='/auditoria.csv?dias='+dias+(cat?'&categoria='+cat:'')+(q?'&q='+encodeURIComponent(q):'');
+    lista.replaceChildren(...L.slice(0,500).map(x=>linhaAuditoria(x,true)));
+    if(!L.length)lista.append(el('p',{class:'mut',style:'padding:12px 0',text:I.length?'Nada com essa busca.':'Nenhuma alteracao no periodo. A auditoria comeca na v3.7: o primeiro envio de cada PC e a base.'}));
+    if(L.length>500)lista.append(el('p',{class:'mut peq',text:'... mais '+(L.length-500)+': refine a busca ou baixe o CSV.'}));
+  }
+  busca.oninput=()=>{estado.audBusca=busca.value;desenhar()};
+  desenhar();
+  const porCat=d.contagem||{},totCat=Object.values(porCat).reduce((a,b)=>a+b,0);
+  const k=(v,t,fn,at)=>el('div',{class:'kpi',style:'cursor:pointer'+(at?';outline:1px solid var(--pri-l)':''),onclick:fn},el('b',{text:v}),el('span',{text:t}));
+  const ir=c=>()=>{estado.audCat=c;telaAuditoria()};
+  app.replaceChildren(
+    el('div',{class:'kpis'},k(totCat,'alteracoes no periodo (todas)',ir(''),!cat),k(new Set(I.map(x=>x.inv_id)).size,'PCs com alteracao'+(cat?' ('+NOME_CAT[cat]+')':''),ir(cat),false),
+      ...d.categorias.map(c=>k(porCat[c]||0,NOME_CAT[c],ir(c),cat==c))),
+    el('div',{class:'card'},el('h2',{},'Auditoria dos PCs',el('span',{class:'mut peq',text:'o que mudou em cada PC: hardware, rede, nome/usuario, Windows e programas · comparado a cada envio do agente'}),el('span',{class:'dir'},csv)),
+      el('div',{class:'barra'},...[['','Tudo'],...d.categorias.map(c=>[c,NOME_CAT[c]])].map(([c,t])=>el('span',{class:'fchip'+(cat==c?' at':''),onclick:ir(c)},t)),selD,busca),
+      el('p',{style:'margin:4px 0 10px'},info),lista));
+  if(estado.audBusca){busca.focus();busca.setSelectionRange(busca.value.length,busca.value.length)}
+}
+
 // ================================================================ SAUDE DOS PCs (disco, memoria, processos, programas)
 const COR_NV={critico:'#E31E24',atencao:'#f2a33a',ok:'#2b8fd6',sem_dados:'#3a5269'};
 const NOME_NV={critico:'critico',atencao:'atencao',ok:'ok',sem_dados:'sem dados'};
 const nvTag=n=>el('span',{class:'nv '+n,text:NOME_NV[n]||n});
 const gbTxt=v=>v==null?'-':v>=1000?fmt(v/1024,1)+' TB':fmt(v,v<10?1:0)+' GB';
 const mbTxt=v=>v==null?'-':v>=1024?fmt(v/1024,1)+' GB':fmt(v,0)+' MB';
+const mbpsTxt=v=>v==null?'-':v>=100?fmt(v,0)+' Mbps':v>=1?fmt(v,1)+' Mbps':fmt(v*1000,0)+' kbps';
+const gbRede=v=>v==null?'-':v>=1?fmt(v,v>=10?0:1)+' GB':fmt(v*1000,v*1000<10?1:0)+' MB';
+function celRede(rd){
+  if(!rd)return el('span',{class:'mut',title:'sem dados de rede (agente anterior a 1.4 ou ainda sem 2 coletas)',text:'-'});
+  return el('span',{title:'media da ultima hora · 24 h: baixou '+gbRede(rd.rx_gb_24h)+', enviou '+gbRede(rd.tx_gb_24h)+' · pico (5 min) ↓ '+mbpsTxt(rd.rx_pico_24h)+' ↑ '+mbpsTxt(rd.tx_pico_24h)},
+    el('span',{text:'↓ '+mbpsTxt(rd.rx_mbps_1h)}),el('small',{class:'mut',style:'display:block',text:'↑ '+mbpsTxt(rd.tx_mbps_1h)}));
+}
 function barraUso(pctv,nivel,rot,dir,grande){
   return el('div',{class:'uso'+(grande?' grande':'')},rot?el('b',{text:rot}):null,
     el('div',{class:'bar'},el('i',{style:`width:${Math.max(1,Math.min(100,pctv||0))}%;background:${COR_NV[nivel]||COR_NV.ok}`})),
@@ -1098,11 +1167,25 @@ async function telaSaude(){
         el('td',{},...(x.volumes.length?x.volumes.map(v=>barraUso(v.pct,v.nivel,v.letra,gbTxt(v.livre_gb)+' livres de '+gbTxt(v.total_gb))):[el('span',{class:'mut',text:'-'})])),
         el('td',{},x.ram?barraUso(x.ram.pct,x.ram.nivel,null,'de '+mbTxt(x.ram.total_mb)):el('span',{class:'mut',text:'-'}),x.ram&&x.ram.media_1h!=null?el('small',{class:'mut',text:'media 1h: '+fmt(x.ram.media_1h,0)+'%'}):null),
         el('td',{},top?el('span',{style:top.excessivo?'color:#ff6b70;font-weight:600':null,text:(top.descricao||top.nome).slice(0,26)}):'-',top?el('small',{class:'mut',style:'display:block',text:mbTxt(top.ram_mb)+(top.qtd>1?' · '+top.qtd+' processos':'')}):null),
+        el('td',{},celRede(x.rede)),
         el('td',{class:'n',text:x.apps_qtd??'-'}),
         el('td',{},listaAlertas(x.alertas.filter(a=>a.tipo!='processo'||!x.alertas.some(b=>b.tipo=='disco')))||el('span',{class:'mut',text:'-'})),
         el('td',{class:'mut',title:dh(x.mon_ts),text:x.mon_ts?haQuanto(x.mon_ts):'nunca'})));
     }
-    if(!lista.length)tb.append(el('tr',{},el('td',{colspan:9,class:'mut',style:'padding:20px',text:I.length?'Nenhum PC neste filtro.':'Nenhum PC com agente ainda. Instalador em Cadastro > Agente de inventario.'})));
+    if(!lista.length)tb.append(el('tr',{},el('td',{colspan:10,class:'mut',style:'padding:20px',text:I.length?'Nenhum PC neste filtro.':'Nenhum PC com agente ainda. Instalador em Cadastro > Agente de inventario.'})));
+    desenharRank();
+  }
+  // quem mais usa a rede (24 h), respeitando a filial escolhida
+  const rk=el('div');
+  function desenharRank(){
+    const fs=estado.saudeFilial||'';
+    const L=I.filter(x=>x.rede&&(!fs||String(x.filial_id)==String(fs))).sort((a,b)=>(b.rede.rx_gb_24h+b.rede.tx_gb_24h)-(a.rede.rx_gb_24h+a.rede.tx_gb_24h)).slice(0,10);
+    const mx=Math.max(0.001,...L.map(x=>x.rede.rx_gb_24h+x.rede.tx_gb_24h));
+    rk.replaceChildren(...L.map(x=>el('div',{class:'evt',style:'cursor:pointer',onclick:()=>location.hash='#/saude/'+x.id},
+      el('span',{style:'min-width:130px'},el('b',{text:x.hostname}),el('small',{class:'mut',style:'display:block',text:x.filial||'sem filial'})),
+      el('div',{style:'flex:1;min-width:120px'},barraUso(100*(x.rede.rx_gb_24h+x.rede.tx_gb_24h)/mx,'ok',null,'↓ '+gbRede(x.rede.rx_gb_24h)+' · ↑ '+gbRede(x.rede.tx_gb_24h))),
+      el('span',{class:'mut peq',style:'min-width:150px;text-align:right',text:'agora ↓ '+mbpsTxt(x.rede.rx_mbps_1h)+' ↑ '+mbpsTxt(x.rede.tx_mbps_1h)}))));
+    if(!L.length)rk.append(el('p',{class:'mut peq',text:'Sem dados de rede ainda: chegam com o agente 1.4 (atualiza sozinho a partir da 1.2), a partir da segunda coleta.'}));
   }
   busca.oninput=()=>{estado.saudeBusca=busca.value;desenhar()};
   selF.onchange=()=>{estado.saudeFilial=selF.value;desenhar()};
@@ -1130,7 +1213,8 @@ async function telaSaude(){
     el('div',{class:'card'},el('h2',{},'Saude dos PCs',el('span',{class:'mut peq',text:'disco, memoria e processos enviados pelo agente a cada '+L.intervalo_min+' min · os que precisam de atencao primeiro · clique para detalhes'}),
         el('span',{class:'dir'},el('a',{href:'/saude_pcs.csv'},el('button',{class:'p',text:'⬇ Excel (CSV)'})),el('a',{href:'/programas.csv'},el('button',{class:'l',text:'⬇ Programas de todos (CSV)'})))),
       el('div',{class:'barra'},...F.map(([kf,t,n])=>el('span',{class:'fchip'+(filtro==kf?' at':'')+(kf!='todos'&&n?' vermelho':''),onclick:ir(kf)},t,el('b',{text:n}))),selF,busca),
-      el('div',{class:'tw'},el('table',{class:'inv'},el('thead',{},el('tr',{},...['','PC','Filial','Discos','Memoria RAM','Maior consumo','Programas','Alertas','Ultimo dado'].map(t=>el('th',{text:t})))),tb))),
+      el('div',{class:'tw'},el('table',{class:'inv'},el('thead',{},el('tr',{},...['','PC','Filial','Discos','Memoria RAM','Maior consumo','Rede (media 1h)','Programas','Alertas','Ultimo dado'].map(t=>el('th',{text:t})))),tb))),
+    el('div',{class:'card'},el('h2',{},'Quem mais usa a rede',el('span',{class:'mut peq',text:'ultimas 24 h · baixado + enviado · respeita o filtro de filial acima · media de 5 em 5 min (picos de segundos ficam diluidos)'})),rk),
     el('div',{class:'grid2'},
       el('div',{class:'card'},el('h2',{},'Procurar programa',el('span',{class:'mut peq',text:'em todos os PCs'})),qp,resP),
       ev));
@@ -1196,6 +1280,13 @@ async function telaSaudePC(id){
   const mem=el('div',{class:'card'},el('h2',{},'Memoria RAM',el('span',{class:'mut peq',text:'atencao com a media da ultima hora acima de '+fmt(L.ram_atencao,0)+'%'}),el('span',{class:'dir'},segH)),
     r?el('div',{class:'kpis',style:'margin:4px 0 14px'},kk(mbTxt(r.total_mb),'total'),kk(mbTxt(r.uso_mb),'em uso'),kk(mbTxt(r.livre_mb),'disponivel'),kk(fmt(r.pct,0)+'%','uso agora',r.nivel!='ok'),kk(r.media_1h!=null?fmt(r.media_1h,0)+'%':'-','media da ultima hora',r.nivel!='ok'))
      :el('p',{class:'mut',text:'Sem dados de memoria.'}),gR);
+  // rede
+  const rd=d.rede,gN=el('div'),gND=el('div');
+  const rede=el('div',{class:'card'},el('h2',{},'Rede (download / upload)',el('span',{class:'mut peq',text:(d.placa_rede?d.placa_rede+' · ':'')+'media de 5 em 5 min medida pelo agente; picos de segundos ficam diluidos'}),el('span',{class:'dir'},segH.cloneNode(true))),
+    rd?el('div',{class:'kpis',style:'margin:4px 0 14px'},kk(mbpsTxt(rd.rx_mbps_1h),'download (media 1h)'),kk(mbpsTxt(rd.tx_mbps_1h),'upload (media 1h)'),kk(gbRede(rd.rx_gb_24h),'baixado em 24 h'),kk(gbRede(rd.tx_gb_24h),'enviado em 24 h'),kk(mbpsTxt(Math.max(rd.rx_pico_24h||0,rd.tx_pico_24h||0)),'maior pico de 5 min (24 h)'))
+      :el('p',{class:'mut',text:'Sem dados de rede: chegam com o agente 1.4, a partir da segunda coleta (o agente '+(d.agente_versao||'?')+(semAuto(d.agente_versao)?' precisa do .bat para atualizar).':' se atualiza sozinho).')}),
+    gN,el('div',{class:'gtit',text:'Por dia (GB)'}),gND);
+  rede.querySelectorAll('.dir .seg button').forEach((b,k)=>{b.onclick=()=>{estado.saudeHoras=[24,168,720][k];telaSaudePC(id)}});
   // processos
   const tp=el('tbody');
   const maxp=Math.max(1,...d.processos.map(p=>p.ram_mb));
@@ -1215,7 +1306,17 @@ async function telaSaudePC(id){
   const evs=el('div',{class:'card'},el('h2',{},'Historico de programas',el('span',{class:'mut peq',text:'instalados, atualizados e removidos neste PC'})));
   if(!d.eventos_apps.length)evs.append(el('p',{class:'mut peq',text:'Nenhuma mudanca desde a primeira lista'+(d.apps.length?' (vista em '+dd(d.apps.reduce((a,b)=>a.visto_desde<b.visto_desde?a:b).visto_desde)+').':'.')}));
   for(const e of d.eventos_apps)evs.append(linhaEvento(e,false));
-  app.replaceChildren(topo,arm,hist,mem,procs,el('div',{class:'grid2'},apps,evs));
+  app.replaceChildren(topo,arm,hist,mem,rede,procs,el('div',{class:'grid2'},apps,evs));
+  if(d.rede_serie.length){const S=d.rede_serie;
+    grafico(gN,{labels:S.map(x=>x.ts),altura:190,ymin:0,fmtX:horas<=24?(t=>t.slice(11,16)):(t=>t.slice(8,10)+'/'+t.slice(5,7)),fmtDica:t=>dh(t),
+      series:[{nome:'Download',cor:'#2b8fd6',tipo:'area',vals:S.map(x=>x.rx),un:' Mbps',casas:2},{nome:'Upload',cor:'#f2a33a',tipo:'area',opac:.2,vals:S.map(x=>x.tx),un:' Mbps',casas:2}],
+      extraDica:i=>el('div',{class:'mut',text:'pico de 5 min: ↓ '+mbpsTxt(S[i].rx_pico)+' ↑ '+mbpsTxt(S[i].tx_pico)})})}
+  else gN.append(el('p',{class:'mut',text:'Sem amostras de rede no periodo.'}));
+  if(d.rede_dia.length){const D=d.rede_dia;
+    grafico(gND,{labels:D.map(x=>x.dia),altura:150,ymin:0,fmtX:t=>t.slice(8,10)+'/'+t.slice(5,7),fmtDica:t=>dd(t+' '),
+      series:[{nome:'Baixado',cor:'#2b8fd6',tipo:'area',vals:D.map(x=>x.rx_gb),un:' GB',casas:2},{nome:'Enviado',cor:'#f2a33a',vals:D.map(x=>x.tx_gb),un:' GB',casas:2,larg:1.6}],
+      extraDica:i=>el('div',{class:'mut',text:'media do dia ↓ '+mbpsTxt(D[i].rx_media)+' ↑ '+mbpsTxt(D[i].tx_media)+' · pico ↓ '+mbpsTxt(D[i].rx_pico)+' ↑ '+mbpsTxt(D[i].tx_pico)})})}
+  else gND.append(el('p',{class:'mut',text:'Sem dias medidos ainda.'}));
   // graficos (precisam estar na tela para medir a largura)
   const letras=Object.keys(d.historico).sort();
   if(!letras.length)gH.append(el('p',{class:'mut',text:'Sem historico ainda.'}));
@@ -1341,6 +1442,7 @@ async function rota(){
   else if(h[0]=='inventario')fn=telaInventario;
   else if(h[0]=='saude'&&h[1]){fn=()=>telaSaudePC(+h[1]);auto=false}
   else if(h[0]=='saude')fn=telaSaude;
+  else if(h[0]=='auditoria'){fn=telaAuditoria;auto=false}
   else if(h[0]=='mapa')fn=telaMapa;
   else if(h[0]=='cadastro'){fn=()=>telaCadastro(h[1]?+h[1]:null);auto=false}
   else fn=telaGeral;

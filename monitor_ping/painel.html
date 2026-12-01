@@ -950,8 +950,8 @@ function detalheInventario(i,aoMudar){
   bD.onclick=async ev=>{ev.stopPropagation();if(!i.desinstalar&&!confirm('Desinstalar o agente de '+i.hostname+'? Ele se remove na proxima vez que falar com o servidor (ate 30 min, ou quando o PC ligar). O registro e o historico continuam aqui.'))return;
     await api('POST','/api/inventario/'+i.id+'/desinstalar',i.desinstalar?{cancelar:true}:{});toast(i.desinstalar?'Desinstalacao cancelada: '+i.hostname:'Desinstalacao pedida: '+i.hostname);aoMudar&&aoMudar()};
   const bR=el('button',{class:'l v',text:'Remover registro'});
-  bR.onclick=async ev=>{ev.stopPropagation();if(!confirm('Remover o registro de inventario de '+i.hostname+'? Se o agente continuar instalado, o PC volta no proximo envio. O dispositivo e o historico de ping continuam na filial (remova em Cadastro, se quiser).'))return;
-    await api('DELETE','/api/inventario/'+i.id);toast('Registro removido: '+i.hostname,true);aoMudar&&aoMudar()};
+  bR.onclick=async ev=>{ev.stopPropagation();if(!confirm('Remover '+i.hostname+' do inventario?'+(i.host_id?' Ele sai tambem do monitoramento da filial'+(i.filial?' '+i.filial:'')+', com o historico de ping.':'')+' Se o agente continuar instalado, o PC volta no proximo envio (desinstale o agente antes, se quiser que ele nao volte).'))return;
+    await api('DELETE','/api/inventario/'+i.id);toast('Removido: '+i.hostname+(i.host_id?' (inventario e filial)':''),true);aoMudar&&aoMudar()};
   return el('div',{},
     el('div',{class:'invdet'},
       campo('Usuario logado',i.usuario),campo('Dominio',x.dominio),campo('Windows',winCurto(x.so)+(x.versao?' '+x.versao:'')),campo('Build / arquitetura',(x.build||'')+' · '+(x.arquitetura||'')),
@@ -971,7 +971,7 @@ async function quadroInventario(f,hid){
   let r;try{r=await api('GET','/api/inventario?host_id='+hid)}catch(e){return}
   const i=r.itens[0];if(!i||!$('#invCard'))return;
   $('#invCard').replaceChildren(el('div',{class:'card'},el('h2',{},'🖥 Inventario · ',el('span',{style:'color:var(--pri-ll)',text:i.hostname}),el('span',{class:'mut peq',text:'enviado pelo agente '+haQuanto(i.ultimo_envio)}),el('span',{class:'dir'},el('a',{href:'#/inventario'},el('button',{class:'l',text:'Ver todos os PCs'})))),
-    detalheInventario(i,()=>quadroInventario(f,hid))));
+    detalheInventario(i,()=>telaFilial(f.id))));
 }
 async function telaInventario(){
   const d=await api('GET','/api/inventario');

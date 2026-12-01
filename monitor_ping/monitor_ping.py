@@ -24,7 +24,7 @@ Uso:
     pythonw monitor_ping.py                 (segundo plano, abre o navegador)
     python  monitor_ping.py --sem-navegador (com console, para ver o log)
 """
-VERSAO = "3.5"
+VERSAO = "3.6"
 
 import argparse
 import base64
@@ -1115,16 +1115,23 @@ def criar_handler(app: App):
                 else:
                     hids = [i]
                 for hid in hids:
-                    for t in ("pings", "eventos", "diario"):
-                        app.db.x(f"DELETE FROM {t} WHERE host_id=?", (hid,))
-                    app.db.x("UPDATE inventario SET host_id=NULL WHERE host_id=?", (hid,))
-                    app.db.x("DELETE FROM hosts WHERE id=?", (hid,))
+                    remover_host(app.db, hid)
                 return self._json({"ok": True})
             if len(p) == 3 and p[:2] == ["api", "inventario"] and p[2].isdigit():
+                # v3.5: o PC sai tambem da filial (dispositivo + historico de ping), menos se for o roteador principal
+                inv = app.db.q("SELECT i.hostname, i.host_id, h.principal FROM inventario i "
+                               "LEFT JOIN hosts h ON h.id=i.host_id WHERE i.id=?", (int(p[2]),))
                 for t in TABELAS_PC:
                     app.db.x(f"DELETE FROM {t} WHERE inv_id=?", (int(p[2]),))
                 app.db.x("DELETE FROM inventario WHERE id=?", (int(p[2]),))
-                return self._json({"ok": True})
+                saiu = False
+                if inv and inv[0]["host_id"] and not inv[0]["principal"]:
+                    remover_host(app.db, inv[0]["host_id"])
+                    saiu = True
+                if inv:
+                    log.info("Inventario removido: %s%s", inv[0]["hostname"],
+                             " (e o dispositivo da filial)" if saiu else "")
+                return self._json({"ok": True, "dispositivo_removido": saiu})
             if len(p) == 3 and p[:2] == ["api", "gateways"]:
                 app.db.x("DELETE FROM gateways WHERE gateway=?", (p[2],))
                 return self._json({"ok": True})
@@ -1407,6 +1414,14 @@ def receber_inventario(db, d, ip_origem, reprocessar=False):
         log.info("Inventario: pedido de desinstalacao entregue ao agente de %s", d["hostname"])
     return {"ok": True, "id": inv_id, "filial": filial[0] if filial else None,
             "gateway_conhecido": fid is not None, "acao": "desinstalar" if desinst else None}
+
+
+def remover_host(db, hid):
+    """Apaga o dispositivo e o historico de ping dele (pings, eventos, diario). Inventario ligado fica sem host."""
+    for t in ("pings", "eventos", "diario"):
+        db.x(f"DELETE FROM {t} WHERE host_id=?", (hid,))
+    db.x("UPDATE inventario SET host_id=NULL WHERE host_id=?", (hid,))
+    db.x("DELETE FROM hosts WHERE id=?", (hid,))
 
 
 def vincular_gateway(db, gw, fid):

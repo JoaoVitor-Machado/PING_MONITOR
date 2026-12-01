@@ -1,4 +1,4 @@
-MONITOR DE FILIAIS v3.5 (01/12/2026)
+MONITOR DE FILIAIS v3.6 (01/12/2026)
 ====================================
 
 O que faz
@@ -120,6 +120,11 @@ Desinstalar
     o PC ligar). Instalar de novo depois nao e afetado pela ordem antiga.
   - No PC: Cadastro > "Desinstalador (.bat)", rodar como administrador.
   - O registro continua no painel ate "Remover registro".
+  - "Remover registro" (v3.6) tira o PC do inventario E da filial: apaga o
+    dispositivo e o historico de ping dele, inclusive quando o agente tinha
+    assumido um dispositivo cadastrado a mao com o mesmo IP. O roteador
+    principal da filial nunca e apagado por aqui. Se o agente continuar
+    instalado, o PC volta no proximo envio: desinstale antes.
   - "Trocar chave": so se o .bat vazar. Os PCs ja instalados param de enviar
     ate rodar o .bat novo em cada um.
 

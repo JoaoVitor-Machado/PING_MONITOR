@@ -24,7 +24,7 @@ Uso:
     pythonw monitor_ping.py                 (segundo plano, abre o navegador)
     python  monitor_ping.py --sem-navegador (com console, para ver o log)
 """
-VERSAO = "3.4"
+VERSAO = "3.5"
 
 import argparse
 import base64
@@ -1260,7 +1260,7 @@ def impressao_certificado(arq_cert: Path):
 RE_MAQUINA = re.compile(r"^[A-Za-z0-9:._-]{4,90}$")
 CAMPOS_INV_TXT = ("instalacao", "agente_versao", "hostname", "dominio", "usuario", "so", "versao", "build",
                   "arquitetura", "fabricante", "modelo", "serie", "uuid", "cpu", "ip", "mascara", "gateway", "mac",
-                  "atualizacao")
+                  "atualizacao", "anydesk")
 CAMPOS_INV_NUM = ("nucleos", "threads", "ram_gb")
 TIPO_PC = "PC"
 
@@ -1288,6 +1288,7 @@ def validar_inventario(d):
             r[k] = None
     r["ip"], r["gateway"] = _ipv4(r["ip"]), _ipv4(r["gateway"])
     r["mascara"] = _ipv4(r["mascara"])
+    r["anydesk"] = r["anydesk"] if re.fullmatch(r"\d{6,12}", r["anydesk"]) else ""  # so o numero do AnyDesk
     dns = d.get("dns") or []
     r["dns"] = [_ipv4(x) or str(x)[:60] for x in (dns if isinstance(dns, list) else [dns])][:8]
     discos = []
@@ -1455,7 +1456,7 @@ def csv_inventario(inv):
     w = csv.writer(buf, delimiter=";")
     w.writerow(["PC", "Usuario", "Filial", "IP", "Mascara", "Gateway", "MAC", "DNS", "Windows", "Versao", "Build",
                 "Arquitetura", "Fabricante", "Modelo", "Serie", "Processador", "RAM (GB)", "Discos", "Primeiro envio",
-                "Ultimo envio", "Versao do agente"])
+                "Ultimo envio", "Versao do agente", "AnyDesk"])
     for r in inv["itens"]:
         x = r["dados"]
         w.writerow([r["hostname"], r["usuario"], r["filial"] or "(gateway sem filial)", r["ip"], x.get("mascara"),
@@ -1464,7 +1465,7 @@ def csv_inventario(inv):
                     x.get("cpu"), num_br(x.get("ram_gb"), 1),
                     " + ".join(f"{dk.get('modelo')} {dk.get('tamanho_gb')} GB {dk.get('tipo') or ''}".strip()
                                for dk in x.get("discos") or []),
-                    r["primeiro_envio"], r["ultimo_envio"], x.get("agente_versao")])
+                    r["primeiro_envio"], r["ultimo_envio"], x.get("agente_versao"), x.get("anydesk") or ""])
     return ("﻿" + buf.getvalue()).encode("utf-8")
 
 

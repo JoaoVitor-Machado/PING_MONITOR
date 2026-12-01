@@ -933,6 +933,17 @@ const haDias=s=>s?(Date.now()-parseLocal(s))/86400000:0;
 const winCurto=s=>(s||'').replace(/^Microsoft\s+/,'');
 const gb=v=>v==null?'':fmt(v,v%1?1:0).replace(',0','')+' GB';
 const discosTxt=ds=>(ds||[]).map(d=>`${d.tamanho_gb} GB ${d.tipo||''}`.trim()).join(' + ');
+// AnyDesk (agente 1.3+): numero em grupos de 3 como o AnyDesk mostra; copiar funciona tambem em http (sem clipboard API)
+const adFmt=v=>String(v||'').replace(/\B(?=(\d{3})+(?!\d))/g,' ');
+const verMenor=(a,b)=>{const x=String(a||'0').split('.').map(Number),y=String(b).split('.').map(Number);for(let k=0;k<Math.max(x.length,y.length);k++){if((x[k]||0)!=(y[k]||0))return (x[k]||0)<(y[k]||0)}return false};
+function copiar(txt){const t=el('textarea',{style:'position:fixed;opacity:0'});t.value=txt;document.body.append(t);t.select();let ok=false;try{ok=document.execCommand('copy')}catch(e){}t.remove();
+  if(!ok&&navigator.clipboard)navigator.clipboard.writeText(txt).then(()=>toast('Copiado: '+txt),()=>toast('Nao consegui copiar',true));else toast(ok?'Copiado: '+txt:'Nao consegui copiar',!ok)}
+function campoAnyDesk(x){
+  const ad=x.anydesk,pq={style:'padding:2px 9px;font-size:12px;margin-left:6px'};
+  if(ad)return el('span',{},el('b',{text:adFmt(ad)}),el('button',{class:'l',...pq,text:'Copiar',onclick:ev=>{ev.stopPropagation();copiar(ad)}}),
+    el('a',{href:'anydesk:'+ad,title:'abre o AnyDesk deste computador ja com o numero do PC',onclick:ev=>ev.stopPropagation()},el('button',{class:'l',...pq,text:'Conectar'})));
+  return el('span',{class:'mut',text:verMenor(x.agente_versao,'1.3')?'agente '+(x.agente_versao||'?')+' nao coleta (precisa da 1.3)':'sem AnyDesk neste PC'});
+}
 function detalheInventario(i,aoMudar){
   const x=i.dados,campo=(t,v)=>el('div',{},el('span',{text:t}),v||'-');
   const bD=el('button',{class:'l'+(i.desinstalar?'':' v'),text:i.desinstalar?'Cancelar desinstalacao':'Desinstalar agente'});
@@ -946,7 +957,7 @@ function detalheInventario(i,aoMudar){
       campo('Usuario logado',i.usuario),campo('Dominio',x.dominio),campo('Windows',winCurto(x.so)+(x.versao?' '+x.versao:'')),campo('Build / arquitetura',(x.build||'')+' · '+(x.arquitetura||'')),
       campo('Fabricante / modelo',[x.fabricante,x.modelo].filter(Boolean).join(' ')),campo('Numero de serie',x.serie),campo('Processador',(x.cpu||'')+(x.nucleos?` (${x.nucleos} nucleos, ${x.threads} threads)`:'')),campo('Memoria',gb(x.ram_gb)),
       campo('Discos',(x.discos||[]).map(d=>`${d.modelo} · ${d.tamanho_gb} GB${d.tipo?' '+d.tipo:''}`).join(' | ')),
-      campo('IP / mascara',(i.ip||'')+' / '+(x.mascara||'')),campo('Gateway',i.gateway),campo('MAC',x.mac),campo('DNS',(x.dns||[]).join(', ')),
+      campo('AnyDesk',campoAnyDesk(x)),campo('IP / mascara',(i.ip||'')+' / '+(x.mascara||'')),campo('Gateway',i.gateway),campo('MAC',x.mac),campo('DNS',(x.dns||[]).join(', ')),
       campo('Identificador',i.maquina),campo('Primeiro envio',dh(i.primeiro_envio)),campo('Ultima mudanca nos dados',dh(i.ultima_mudanca)),campo('Ultimo envio',dh(i.ultimo_envio)+' ('+haQuanto(i.ultimo_envio)+')'),
       campo('Versao do agente',x.agente_versao),campo('Ultima atualizacao automatica',x.atualizacao||'nenhuma ainda')),
     el('div',{style:'display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center'},
@@ -971,14 +982,15 @@ async function telaInventario(){
   const k=(v,t,ruim,fn)=>el('div',{class:'kpi'+(ruim?' ruim':''),style:fn?'cursor:pointer':null,onclick:fn},el('b',{text:v}),el('span',{text:t}));
   const filtros=[['todos','Todos',I.length],['parados','Parados ha mais de 1 dia',parados.length],['semfilial','Gateway sem filial',semFilial.length],['ipdes','IP desatualizado',I.filter(i=>i.ip_desatualizado).length],['desinst','Desinstalacao pendente',I.filter(i=>i.desinstalar).length],['desat','Agente desatualizado',I.filter(desat).length]];
   const filtro=estado.invFiltro||'todos';
-  const busca=el('input',{placeholder:'🔍 PC, usuario, IP, serie, modelo...',value:estado.invBusca||''});
+  const busca=el('input',{placeholder:'🔍 PC, usuario, IP, serie, AnyDesk, modelo...',value:estado.invBusca||''});
   const selF=el('select',{},el('option',{value:'',text:'Todas as filiais'}),...filiais.map(([id,n])=>el('option',{value:id,text:n,selected:String(estado.invFilial||'')==String(id)})));
   const tb=el('tbody');
   function desenhar(){
     const q=(estado.invBusca||'').trim().toLowerCase(),fs=estado.invFilial||'';
     const lista=I.filter(i=>(filtro=='todos'||(filtro=='parados'&&haDias(i.ultimo_envio)>=1)||(filtro=='semfilial'&&!i.host_id)||(filtro=='ipdes'&&i.ip_desatualizado)||(filtro=='desinst'&&i.desinstalar)||(filtro=='desat'&&desat(i)))
       &&(!fs||String(i.filial_id)==String(fs))
-      &&(!q||[i.hostname,i.usuario,i.ip,i.gateway,i.filial,i.dados.serie,i.dados.modelo,i.dados.fabricante,i.dados.mac,i.dados.cpu,i.dados.so].some(v=>(v||'').toLowerCase().includes(q))));
+      &&(!q||[i.hostname,i.usuario,i.ip,i.gateway,i.filial,i.dados.serie,i.dados.modelo,i.dados.fabricante,i.dados.mac,i.dados.cpu,i.dados.so].some(v=>(v||'').toLowerCase().includes(q))
+        ||(/\d/.test(q)&&!!i.dados.anydesk&&i.dados.anydesk.includes(q.replace(/\s/g,'')))));
     tb.replaceChildren();
     for(const i of lista){const x=i.dados,par=haDias(i.ultimo_envio)>=1;
       const tr=el('tr',{class:'clic'+(abertos.has(i.id)?' sel':''),onclick:()=>{abertos.has(i.id)?abertos.delete(i.id):abertos.add(i.id);desenhar()}},
@@ -989,7 +1001,7 @@ async function telaInventario(){
         el('td',{},el('span',{text:i.ip}),el('small',{text:x.mac||''})),
         el('td',{},el('span',{text:winCurto(x.so)}),el('small',{text:[x.versao,x.arquitetura].filter(Boolean).join(' · ')})),
         el('td',{},el('span',{text:(x.cpu||'').replace(/\((R|TM)\)/gi,'').replace(/\s+CPU\s+@.*$/i,'').replace(/^\d+th Gen /,'').slice(0,38)}),el('small',{text:gb(x.ram_gb)+(x.discos&&x.discos.length?' · '+discosTxt(x.discos):'')})),
-        el('td',{class:'mut',text:x.serie||'-'}),
+        el('td',{class:'mut'},el('span',{text:x.serie||'-'}),x.anydesk?el('small',{title:'numero do AnyDesk',text:'AnyDesk '+adFmt(x.anydesk)}):null),
         el('td',{class:par?'abaixo':'mut',text:haQuanto(i.ultimo_envio),title:dh(i.ultimo_envio)}));
       tb.append(tr);
       if(abertos.has(i.id))tb.append(el('tr',{class:'det'},el('td',{colspan:9},detalheInventario(i,telaInventario))));
@@ -1005,7 +1017,7 @@ async function telaInventario(){
       k(I.filter(desat).length,'agente desatualizado (publicada '+(pub||'-')+')',I.filter(desat).length>0,()=>{estado.invFiltro='desat';telaInventario()})),
     el('div',{class:'card'},el('h2',{},'Inventario de PCs',el('span',{class:'mut peq',text:'enviado pelo agente de cada computador · clique na linha para ver tudo'}),el('span',{class:'dir'},el('a',{href:'/inventario.csv'},el('button',{class:'p',text:'⬇ Excel (CSV)'})),el('a',{href:'#/cadastro'},el('button',{class:'l',text:'Instalador do agente'})))),
       el('div',{class:'barra'},...filtros.map(([kf,t,n])=>el('span',{class:'fchip'+(filtro==kf?' at':'')+(kf!='todos'&&n?' vermelho':''),onclick:()=>{estado.invFiltro=kf;telaInventario()}},t,el('b',{text:n}))),selF,busca),
-      el('div',{class:'tw'},el('table',{class:'inv'},el('thead',{},el('tr',{},...['','PC','Usuario','Filial','IP / MAC','Windows','Processador / memoria / disco','Serie','Ultimo envio'].map(t=>el('th',{text:t})))),tb))));
+      el('div',{class:'tw'},el('table',{class:'inv'},el('thead',{},el('tr',{},...['','PC','Usuario','Filial','IP / MAC','Windows','Processador / memoria / disco','Serie / AnyDesk','Ultimo envio'].map(t=>el('th',{text:t})))),tb))));
   if(foco){busca.focus();busca.setSelectionRange(busca.value.length,busca.value.length)}
 }
 function cartaoAgente(inv){

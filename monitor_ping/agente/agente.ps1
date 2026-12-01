@@ -15,11 +15,13 @@ param([switch]$Instalar, [switch]$Desinstalar, [switch]$Agora, [switch]$PosAtual
 # Atualizacao automatica (v1.2): quando o servidor publica outra versao, o agente baixa pelo mesmo
 # HTTPS, confere tamanho, SHA-256, sintaxe, versao e servidor/chave/certificado, troca o arquivo de
 # uma vez (o anterior fica em agente.ps1.anterior), roda a versao nova e, se ela falhar, volta sozinho.
+# AnyDesk (v1.3): so o numero do AnyDesk (ad.anynet.id do system.conf), para achar o PC no acesso
+# remoto. NAO le o service.conf (onde o AnyDesk guarda a senha de acesso sem confirmacao).
 # Desinstalar: desinstalar_agente.bat (como administrador) ou pelo painel do monitor.
 # Gerado pelo Monitor de Filiais em __GERADO__ para __SERVIDOR__
 # ============================================================================================
 $ErrorActionPreference = 'Stop'
-$AgenteVersao = '1.2'
+$AgenteVersao = '1.3'
 $Servidor = '__SERVIDOR__'
 $Chave = '__CHAVE__'
 $Pino = '__PINO__'
@@ -70,6 +72,34 @@ function Serie-Valida($s) {
     if ($s.Length -lt 3) { return '' }
     if ($s -match '^(0+|1234567890|To be filled.*|Default string|System Serial Number|Not Specified|None|N/A|Chassis Serial Number|O\.?E\.?M\.?|Not Applicable|Invalid)$') { return '' }
     return $s
+}
+
+# Numero do AnyDesk (o que se passa para o acesso remoto). Le SO a linha ad.anynet.id do system.conf:
+# primeiro o do AnyDesk instalado (ProgramData\AnyDesk, inclusive clientes personalizados ad_*),
+# depois o do AnyDesk portatil de cada usuario (AppData\Roaming\AnyDesk), o mais recente primeiro.
+# Sem AnyDesk ou sem numero: ''. Nunca abre o service.conf.
+function Ler-AnyDesk {
+    $arqs = @()
+    try {
+        $base = Join-Path $env:ProgramData 'AnyDesk'
+        if (Test-Path $base) {
+            $arqs += @(Get-ChildItem -Path $base -Filter 'system.conf' -Recurse -Depth 1 -File -ErrorAction SilentlyContinue |
+                Sort-Object @{ Expression = { $_.DirectoryName -eq $base }; Descending = $true }, @{ Expression = 'LastWriteTime'; Descending = $true })
+        }
+        $usuarios = @()
+        foreach ($u in (Get-ChildItem -Path (Join-Path $env:SystemDrive 'Users') -Directory -ErrorAction SilentlyContinue)) {
+            $f = Join-Path $u.FullName 'AppData\Roaming\AnyDesk\system.conf'
+            if (Test-Path $f) { $usuarios += Get-Item $f -ErrorAction SilentlyContinue }
+        }
+        $arqs += @($usuarios | Where-Object { $_ } | Sort-Object LastWriteTime -Descending)
+    } catch {}
+    foreach ($f in $arqs) {
+        try {
+            $m = Select-String -Path $f.FullName -Pattern '^\s*ad\.anynet\.id\s*=\s*(\d{6,12})\s*$' -ErrorAction Stop | Select-Object -First 1
+            if ($m) { return $m.Matches[0].Groups[1].Value }
+        } catch {}
+    }
+    return ''
 }
 
 function Coletar {
@@ -148,6 +178,7 @@ function Coletar {
         cpu = Txt $cpu.Name; nucleos = [int]$cpu.NumberOfCores; threads = [int]$cpu.NumberOfLogicalProcessors
         ram_gb = [math]::Round($ram / 1GB, 1)
         ip = $ip; mascara = Txt $mascara; gateway = $gw; mac = $mac; dns = $dns
+        anydesk = Ler-AnyDesk
         discos = $discos
     }
 }

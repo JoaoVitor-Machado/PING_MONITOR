@@ -1,4 +1,4 @@
-MONITOR DE FILIAIS v3.8 (01/12/2026)
+MONITOR DE FILIAIS v3.9 (01/12/2026)
 ====================================
 
 O que faz
@@ -273,7 +273,7 @@ AUDITORIA DOS PCs (v3.7)
 ------------------------
 A cada envio o servidor compara os dados novos com os anteriores do mesmo PC
 e grava o que mudou (data, antes e depois):
-  - identificacao: nome do PC, usuario logado, dominio, AnyDesk, versao do
+  - identificacao: nome do PC, login do Windows, dominio, AnyDesk, versao do
     agente;
   - Windows: edicao, versao, build, arquitetura;
   - hardware: fabricante, modelo, serie, processador, nucleos, RAM, discos;
@@ -324,6 +324,31 @@ Reiniciar um servico pelo painel
     monitor.log do servidor e no agente.log do PC. O registro dos pedidos
     continua mesmo se o PC for removido do inventario.
   - O painel tem um unico usuario: "quem" e esse usuario mais o IP.
+
+NOME DO USUARIO DO PC (v3.9)
+----------------------------
+Nome de quem usa o PC, digitado pela TI no painel. E a identificacao do
+usuario em todas as telas e relatorios; o login do Windows coletado pelo
+agente nao aparece mais como "usuario".
+  - Onde preencher: Inventario > clicar no PC > "Nome do usuario" > Salvar
+    (ou Enter). Ate 80 caracteres; espacos repetidos sao juntados. Campo
+    vazio + Salvar apaga o nome.
+  - O agente nunca grava, troca nem apaga esse nome: os envios so mudam o
+    login do Windows. O nome fica no monitor.db e continua depois de
+    reiniciar o monitor, atualizar o programa ou o agente.
+  - PC sem nome: "Sem nome" com a etiqueta laranja "Pendente". A etiqueta
+    some sozinha quando o nome e salvo. No Inventario o filtro "Sem nome
+    (pendente)" lista os que faltam.
+  - Onde aparece: Inventario (coluna Usuario, busca e filtro), Saude dos PCs
+    (lista, busca e tela do PC), etiqueta "agente" do PC na tela da filial,
+    CSV do Inventario e CSV da Saude (coluna Usuario; sem nome sai
+    "Sem nome (pendente)").
+  - O login do Windows continua guardado e visivel so como dado tecnico:
+    no detalhe do PC ("Login do Windows (coletado pelo agente)") e na
+    ultima coluna do CSV do Inventario ("Login do Windows (agente)").
+  - Cada mudanca do nome vai para a Auditoria (identificacao, campo "Nome
+    do usuario (painel)"). Troca de login no Windows aparece como "Login do
+    Windows" (registros antigos mantem o rotulo "Usuario logado").
 
 Cadastro em lote (Cadastro > filial > "Adicionar varios de uma vez")
   Uma linha por dispositivo:  IP;tipo;nome   (nome opcional)
@@ -385,6 +410,7 @@ Arquivos
   (no monitor.db, v3.8) servicos_lista (servicos acompanhados), pc_servicos
                          (situacao atual), pc_comandos (pedidos de reinicio
                          e resultado, fica)
+  (no monitor.db, v3.9) inventario.nome_usuario (nome digitado no painel)
   agente_certificado.pem / agente_chave.pem
                          certificado HTTPS dos agentes (criado sozinho; se
                          apagar, um novo e gerado e os PCs param de enviar

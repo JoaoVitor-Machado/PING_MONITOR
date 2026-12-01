@@ -924,7 +924,7 @@ async function desenharGraficos(box,f,hid){
 function tagsAgente(x){
   if(!x.agente&&!ehPC(x))return null;
   const a=x.agente,t=el('span',{});
-  t.append(el('span',{class:'tag',title:a?'agente de inventario: ultimo envio '+dh(a.ultimo_envio)+(a.usuario?' · '+a.usuario:''):'PC do agente',text:'🖥 agente'}));
+  t.append(el('span',{class:'tag',title:a?'agente de inventario: ultimo envio '+dh(a.ultimo_envio)+' · '+(nomeUsuario(a)||'Sem nome (pendente)'):'PC do agente',text:'🖥 agente'}));
   if(a&&a.ip_desatualizado)t.append(el('span',{class:'tag a',title:'o IP deste PC passou para outro; aguardando o agente mandar o IP novo',text:'IP desatualizado'}));
   if(a&&haDias(a.ultimo_envio)>=1)t.append(el('span',{class:'tag r',title:'o agente nao envia desde '+dh(a.ultimo_envio),text:'parado '+haQuanto(a.ultimo_envio)}));
   return t;
@@ -946,6 +946,21 @@ function campoAnyDesk(x){
     el('a',{href:'anydesk:'+ad,title:'abre o AnyDesk deste computador ja com o numero do PC',onclick:ev=>ev.stopPropagation()},el('button',{class:'l',...pq,text:'Conectar'})));
   return el('span',{class:'mut',text:verMenor(x.agente_versao,'1.3')?'agente '+(x.agente_versao||'?')+' nao coleta (precisa da 1.3)':'sem AnyDesk neste PC'});
 }
+// nome do usuario (v3.9): o digitado no painel; vazio = "Sem nome" + Pendente. Nunca o login do Windows.
+const nomeUsuario=x=>((x&&x.nome_usuario)||'').trim();
+const nomeUsuarioTxt=x=>nomeUsuario(x)||'Sem nome';
+const tagPendente=()=>el('span',{class:'tag a',title:'nome do usuario ainda nao cadastrado: preencha no detalhe do PC (Inventario)',text:'Pendente'});
+const celUsuario=x=>nomeUsuario(x)?el('span',{text:nomeUsuario(x)}):el('span',{},el('span',{class:'mut',text:'Sem nome'}),tagPendente());
+function campoNomeUsuario(i,aoMudar){
+  const inp=el('input',{value:nomeUsuario(i),maxlength:80,placeholder:'ex. Joao Vitor',style:'max-width:260px'}),msg=el('span',{class:'msg'});
+  const b=el('button',{class:'l',text:'Salvar'});
+  const f=el('form',{style:'display:flex;gap:6px;align-items:center;flex-wrap:wrap'},inp,b,nomeUsuario(i)?null:tagPendente(),msg);
+  f.onclick=ev=>ev.stopPropagation();
+  f.onsubmit=async ev=>{ev.preventDefault();ev.stopPropagation();msg.textContent='';b.disabled=true;
+    try{const r=await api('POST','/api/inventario/'+i.id+'/nome',{nome:inp.value});i.nome_usuario=r.nome;toast(r.nome?'Nome salvo: '+i.hostname+' = '+r.nome:'Nome apagado: '+i.hostname+' ficou pendente');aoMudar&&aoMudar()}
+    catch(e){msg.textContent=e.message;b.disabled=false}};
+  return el('div',{style:'grid-column:1/-1'},el('span',{text:'Nome do usuario (digitado aqui; o agente nao altera)'}),f);
+}
 function detalheInventario(i,aoMudar){
   const x=i.dados,campo=(t,v)=>el('div',{},el('span',{text:t}),v||'-');
   const bD=el('button',{class:'l'+(i.desinstalar?'':' v'),text:i.desinstalar?'Cancelar desinstalacao':'Desinstalar agente'});
@@ -956,7 +971,8 @@ function detalheInventario(i,aoMudar){
     await api('DELETE','/api/inventario/'+i.id);toast('Removido: '+i.hostname+(i.host_id?' (inventario e filial)':''),true);aoMudar&&aoMudar()};
   return el('div',{},
     el('div',{class:'invdet'},
-      campo('Usuario logado',i.usuario),campo('Dominio',x.dominio),campo('Windows',winCurto(x.so)+(x.versao?' '+x.versao:'')),campo('Build / arquitetura',(x.build||'')+' · '+(x.arquitetura||'')),
+      campoNomeUsuario(i,aoMudar),
+      campo('Login do Windows (coletado pelo agente)',i.usuario),campo('Dominio',x.dominio),campo('Windows',winCurto(x.so)+(x.versao?' '+x.versao:'')),campo('Build / arquitetura',(x.build||'')+' · '+(x.arquitetura||'')),
       campo('Fabricante / modelo',[x.fabricante,x.modelo].filter(Boolean).join(' ')),campo('Numero de serie',x.serie),campo('Processador',(x.cpu||'')+(x.nucleos?` (${x.nucleos} nucleos, ${x.threads} threads)`:'')),campo('Memoria',gb(x.ram_gb)),
       campo('Discos',(x.discos||[]).map(d=>`${d.modelo} · ${d.tamanho_gb} GB${d.tipo?' '+d.tipo:''}`).join(' | ')),
       campo('AnyDesk',campoAnyDesk(x)),campo('IP / mascara',(i.ip||'')+' / '+(x.mascara||'')),campo('Gateway',i.gateway),campo('MAC',x.mac),campo('DNS',(x.dns||[]).join(', ')),
@@ -983,23 +999,23 @@ async function telaInventario(){
   const filiais=[...new Map(I.filter(i=>i.filial_id).map(i=>[i.filial_id,i.filial])).entries()].sort((a,b)=>a[1].localeCompare(b[1]));
   const parados=I.filter(i=>haDias(i.ultimo_envio)>=1),semFilial=I.filter(i=>!i.host_id);
   const k=(v,t,ruim,fn)=>el('div',{class:'kpi'+(ruim?' ruim':''),style:fn?'cursor:pointer':null,onclick:fn},el('b',{text:v}),el('span',{text:t}));
-  const filtros=[['todos','Todos',I.length],['parados','Parados ha mais de 1 dia',parados.length],['semfilial','Gateway sem filial',semFilial.length],['ipdes','IP desatualizado',I.filter(i=>i.ip_desatualizado).length],['desinst','Desinstalacao pendente',I.filter(i=>i.desinstalar).length],['desat','Agente desatualizado',I.filter(desat).length],['bat','Precisa rodar o .bat',I.filter(i=>semAuto(i.dados.agente_versao)).length]];
+  const filtros=[['todos','Todos',I.length],['parados','Parados ha mais de 1 dia',parados.length],['semfilial','Gateway sem filial',semFilial.length],['ipdes','IP desatualizado',I.filter(i=>i.ip_desatualizado).length],['desinst','Desinstalacao pendente',I.filter(i=>i.desinstalar).length],['desat','Agente desatualizado',I.filter(desat).length],['bat','Precisa rodar o .bat',I.filter(i=>semAuto(i.dados.agente_versao)).length],['semnome','Sem nome (pendente)',I.filter(i=>!nomeUsuario(i)).length]];
   const filtro=estado.invFiltro||'todos';
   const busca=el('input',{placeholder:'🔍 PC, usuario, IP, serie, AnyDesk, modelo...',value:estado.invBusca||''});
   const selF=el('select',{},el('option',{value:'',text:'Todas as filiais'}),...filiais.map(([id,n])=>el('option',{value:id,text:n,selected:String(estado.invFilial||'')==String(id)})));
   const tb=el('tbody');
   function desenhar(){
     const q=(estado.invBusca||'').trim().toLowerCase(),fs=estado.invFilial||'';
-    const lista=I.filter(i=>(filtro=='todos'||(filtro=='parados'&&haDias(i.ultimo_envio)>=1)||(filtro=='semfilial'&&!i.host_id)||(filtro=='ipdes'&&i.ip_desatualizado)||(filtro=='desinst'&&i.desinstalar)||(filtro=='desat'&&desat(i))||(filtro=='bat'&&semAuto(i.dados.agente_versao)))
+    const lista=I.filter(i=>(filtro=='todos'||(filtro=='parados'&&haDias(i.ultimo_envio)>=1)||(filtro=='semfilial'&&!i.host_id)||(filtro=='ipdes'&&i.ip_desatualizado)||(filtro=='desinst'&&i.desinstalar)||(filtro=='desat'&&desat(i))||(filtro=='bat'&&semAuto(i.dados.agente_versao))||(filtro=='semnome'&&!nomeUsuario(i)))
       &&(!fs||String(i.filial_id)==String(fs))
-      &&(!q||[i.hostname,i.usuario,i.ip,i.gateway,i.filial,i.dados.serie,i.dados.modelo,i.dados.fabricante,i.dados.mac,i.dados.cpu,i.dados.so].some(v=>(v||'').toLowerCase().includes(q))
+      &&(!q||[i.hostname,nomeUsuarioTxt(i),i.ip,i.gateway,i.filial,i.dados.serie,i.dados.modelo,i.dados.fabricante,i.dados.mac,i.dados.cpu,i.dados.so].some(v=>(v||'').toLowerCase().includes(q))
         ||(/\d/.test(q)&&!!i.dados.anydesk&&i.dados.anydesk.includes(q.replace(/\s/g,'')))));
     tb.replaceChildren();
     for(const i of lista){const x=i.dados,par=haDias(i.ultimo_envio)>=1;
       const tr=el('tr',{class:'clic'+(abertos.has(i.id)?' sel':''),onclick:()=>{abertos.has(i.id)?abertos.delete(i.id):abertos.add(i.id);desenhar()}},
         el('td',{},el('span',{class:'dot',style:'background:'+(i.status?corStatus(i.status):'#3a5269'),title:i.status?'ping: '+i.status:'sem filial: nao e pingado'})),
         el('td',{},el('b',{text:i.hostname}),el('span',{class:'tag'+(desat(i)?' a':''),title:!desat(i)?'agente na versao publicada':semAuto(i.dados.agente_versao)?'agente '+i.dados.agente_versao+' nao tem atualizacao automatica (comecou na 1.2): rode o .bat do Cadastro uma vez neste PC; depois ele se atualiza sozinho':'agente '+i.dados.agente_versao+'; publicada no servidor: '+pub+(d.agente.atualizar?' (atualiza sozinho no proximo envio)':' (atualizacao automatica desligada: rodar o .bat)'),text:'v'+(i.dados.agente_versao||'?')}),pub&&semAuto(i.dados.agente_versao)?el('span',{class:'tag r',title:'este agente nao se atualiza sozinho',text:'rodar o .bat'}):null,/falhou/.test(i.dados.atualizacao||'')?el('span',{class:'tag r',title:i.dados.atualizacao,text:'atualizacao falhou'}):null,i.desinstalar?el('span',{class:'tag r',text:'desinstalando'}):null,i.ip_desatualizado?el('span',{class:'tag a',text:'IP desatualizado'}):null,el('small',{text:[x.fabricante,x.modelo].filter(Boolean).join(' ')})),
-        el('td',{text:i.usuario||'—'}),
+        el('td',{},celUsuario(i)),
         el('td',{},i.filial?el('span',{text:i.filial}):el('span',{class:'abaixo',text:'sem filial'}),el('small',{text:'gw '+(i.gateway||'-')})),
         el('td',{},el('span',{text:i.ip}),el('small',{text:x.mac||''})),
         el('td',{},el('span',{text:winCurto(x.so)}),el('small',{text:[x.versao,x.arquitetura].filter(Boolean).join(' · ')})),
@@ -1157,13 +1173,13 @@ async function telaSaude(){
   const tb=el('tbody');
   function desenhar(){
     const q=(estado.saudeBusca||'').trim().toLowerCase(),fs=estado.saudeFilial||'';
-    const lista=I.filter(x=>fsel[3](x)&&(!fs||String(x.filial_id)==String(fs))&&(!q||[x.hostname,x.usuario,x.filial].some(v=>(v||'').toLowerCase().includes(q))));
+    const lista=I.filter(x=>fsel[3](x)&&(!fs||String(x.filial_id)==String(fs))&&(!q||[x.hostname,nomeUsuarioTxt(x),x.filial].some(v=>(v||'').toLowerCase().includes(q))));
     tb.replaceChildren();
     for(const x of lista){
       const top=x.processos[0];
       tb.append(el('tr',{class:'clic',onclick:()=>location.hash='#/saude/'+x.id},
         el('td',{},nvTag(x.nivel)),
-        el('td',{},el('b',{text:x.hostname}),(x.servicos_parados||[]).length?el('span',{class:'tag r',title:'inicio automatico e nao esta rodando: '+x.servicos_parados.map(s=>s.exibicao||s.nome).join(', '),text:'servico parado'}):null,el('small',{class:'mut',style:'display:block',text:x.usuario||''})),
+        el('td',{},el('b',{text:x.hostname}),(x.servicos_parados||[]).length?el('span',{class:'tag r',title:'inicio automatico e nao esta rodando: '+x.servicos_parados.map(s=>s.exibicao||s.nome).join(', '),text:'servico parado'}):null,el('small',{style:'display:block'},celUsuario(x))),
         el('td',{},x.filial?el('span',{text:x.filial}):el('span',{class:'mut',text:'sem filial'})),
         el('td',{},...(x.volumes.length?x.volumes.map(v=>barraUso(v.pct,v.nivel,v.letra,gbTxt(v.livre_gb)+' livres de '+gbTxt(v.total_gb))):[el('span',{class:'mut',text:'-'})])),
         el('td',{},x.ram?barraUso(x.ram.pct,x.ram.nivel,null,'de '+mbTxt(x.ram.total_mb)):el('span',{class:'mut',text:'-'}),x.ram&&x.ram.media_1h!=null?el('small',{class:'mut',text:'media 1h: '+fmt(x.ram.media_1h,0)+'%'}):null),
@@ -1303,7 +1319,8 @@ async function telaSaudePC(id){
   const pc=d.pc||{};
   const topo=el('div',{class:'card'},
     el('h2',{},el('a',{href:'#/saude',title:'voltar',style:'color:var(--mut);margin-right:6px',text:'◀'}),'🖥 ',el('span',{style:'color:var(--pri-ll)',text:d.hostname}),' ',nvTag(d.nivel),
-      el('span',{class:'mut peq',text:(d.usuario||'')+(d.filial?' · '+d.filial:' · sem filial')+' · ultimo dado '+(d.mon_ts?haQuanto(d.mon_ts)+' ('+dh(d.mon_ts)+')':'nunca')}),
+      nomeUsuario(d)?null:tagPendente(),
+      el('span',{class:'mut peq',text:nomeUsuarioTxt(d)+(d.filial?' · '+d.filial:' · sem filial')+' · ultimo dado '+(d.mon_ts?haQuanto(d.mon_ts)+' ('+dh(d.mon_ts)+')':'nunca')}),
       el('span',{class:'dir'},d.host_id&&d.filial_id?el('a',{href:'#/filial/'+d.filial_id,onclick:()=>{estado.disp[d.filial_id]=d.host_id}},el('button',{class:'l',text:'Ping na filial'})):null,
         el('a',{href:'#/inventario',onclick:()=>{estado.invBusca=d.hostname;estado.invFiltro='todos'}},el('button',{class:'l',text:'Inventario completo'})))),
     el('div',{class:'info'},

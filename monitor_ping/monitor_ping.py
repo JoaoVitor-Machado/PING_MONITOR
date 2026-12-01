@@ -24,7 +24,7 @@ Uso:
     pythonw monitor_ping.py                 (segundo plano, abre o navegador)
     python  monitor_ping.py --sem-navegador (com console, para ver o log)
 """
-VERSAO = "3.8"
+VERSAO = "3.9"
 
 import argparse
 import base64
@@ -334,7 +334,9 @@ class Banco:
             self.con.execute("CREATE INDEX IF NOT EXISTS ix_hosts_filial ON hosts(filial_id)")
             # v3.2 -> v3.3: ultima foto do monitoramento (memoria, processos) e impressao da lista de programas
             col_i = {r[1] for r in self.con.execute("PRAGMA table_info(inventario)")}
-            for c, t in (("mon", "TEXT"), ("mon_ts", "TEXT"), ("apps_hash", "TEXT NOT NULL DEFAULT ''")):
+            # v3.9: nome_usuario = nome digitado no painel; o envio do agente nunca grava nesta coluna
+            for c, t in (("mon", "TEXT"), ("mon_ts", "TEXT"), ("apps_hash", "TEXT NOT NULL DEFAULT ''"),
+                         ("nome_usuario", "TEXT NOT NULL DEFAULT ''")):
                 if c not in col_i:
                     self.con.execute(f"ALTER TABLE inventario ADD COLUMN {c} {t}")
             col_p = {r[1] for r in self.con.execute("PRAGMA table_info(pings)")}
@@ -563,7 +565,7 @@ def carregar_filiais(db: Banco):
     filiais = db.q("SELECT * FROM filiais ORDER BY nome COLLATE NOCASE")
     hosts = db.q("SELECT * FROM hosts ORDER BY principal DESC, tipo COLLATE NOCASE, nome COLLATE NOCASE, endereco")
     por_filial = {}
-    inv = {r["host_id"]: r for r in db.q("SELECT id, host_id, hostname, usuario, ultimo_envio, ip_desatualizado "
+    inv = {r["host_id"]: r for r in db.q("SELECT id, host_id, hostname, nome_usuario, ultimo_envio, ip_desatualizado "
                                          "FROM inventario WHERE host_id IS NOT NULL")}
     for h in hosts:
         d = dispositivo_publico(h)
@@ -1089,6 +1091,14 @@ def criar_handler(app: App):
                     except LookupError as ex:
                         return self._json({"erro": str(ex)}, 404)
                     return self._json({"ok": True, "id": cid})
+                if len(p) == 4 and p[:2] == ["api", "inventario"] and p[3] == "nome":
+                    nome = validar_nome_usuario(dados.get("nome"))
+                    antes = gravar_nome_usuario(app.db, self._id(p[2]), nome)
+                    if antes is None:
+                        return self._json({"erro": "PC nao encontrado"}, 404)
+                    if antes != nome:
+                        log.info("Inventario: nome do usuario do PC %s: '%s' -> '%s'", p[2], antes, nome)
+                    return self._json({"ok": True, "nome": nome})
                 if len(p) == 4 and p[:2] == ["api", "inventario"] and p[3] == "desinstalar":
                     r = app.db.q("SELECT instalacao, hostname FROM inventario WHERE id=?", (self._id(p[2]),))
                     if not r:
@@ -1416,7 +1426,7 @@ def _liberar_ip(con, ip, dono_id):
 
 # v3.7: auditoria. (categoria, campo do envio, nome no painel). Programas ficam em pc_apps_eventos.
 CAMPOS_AUDITORIA = (
-    ("identificacao", "hostname", "Nome do PC"), ("identificacao", "usuario", "Usuario logado"),
+    ("identificacao", "hostname", "Nome do PC"), ("identificacao", "usuario", "Login do Windows"),
     ("identificacao", "dominio", "Dominio"), ("identificacao", "anydesk", "AnyDesk"),
     ("identificacao", "agente_versao", "Versao do agente"),
     ("sistema", "so", "Windows"), ("sistema", "versao", "Versao do Windows"), ("sistema", "build", "Build"),
@@ -1559,6 +1569,44 @@ def vincular_gateway(db, gw, fid):
     return n
 
 
+# ---------------------------------------------------------------- nome do usuario (v3.9, digitado no painel)
+SEM_NOME = "Sem nome (pendente)"
+
+
+def nome_usuario_txt(r):
+    return (r.get("nome_usuario") or "").strip() or SEM_NOME
+
+
+def validar_nome_usuario(v):
+    nome = re.sub(r"\s+", " ", str(v or "")).strip()
+    if len(nome) > 80:
+        raise ValueError("Nome do usuario com mais de 80 caracteres.")
+    if any(ord(c) < 32 for c in nome):
+        raise ValueError("Nome do usuario com caractere invalido.")
+    return nome
+
+
+def gravar_nome_usuario(db, inv_id, nome):
+    """Grava o nome digitado no painel. Muda so esta coluna (o agente nao mexe nela). Devolve o nome anterior."""
+    with db.lock:
+        con = db.con
+        try:
+            con.execute("BEGIN")
+            r = con.execute("SELECT nome_usuario FROM inventario WHERE id=?", (inv_id,)).fetchone()
+            if r is None:
+                con.execute("ROLLBACK")
+                return None
+            if r[0] != nome:
+                con.execute("UPDATE inventario SET nome_usuario=? WHERE id=?", (nome, inv_id))
+                con.execute("INSERT INTO pc_auditoria (inv_id, ts, categoria, campo, antes, depois) VALUES (?,?,?,?,?,?)",
+                            (inv_id, agora(), "identificacao", "Nome do usuario (painel)", r[0], nome))
+            con.execute("COMMIT")
+            return r[0]
+        except Exception:
+            con.execute("ROLLBACK")
+            raise
+
+
 def dados_inventario(db, qs):
     filtro, args = [], []
     for k, col in (("host_id", "i.host_id"), ("filial_id", "h.filial_id")):
@@ -1593,16 +1641,17 @@ def csv_inventario(inv):
     w = csv.writer(buf, delimiter=";")
     w.writerow(["PC", "Usuario", "Filial", "IP", "Mascara", "Gateway", "MAC", "DNS", "Windows", "Versao", "Build",
                 "Arquitetura", "Fabricante", "Modelo", "Serie", "Processador", "RAM (GB)", "Discos", "Primeiro envio",
-                "Ultimo envio", "Versao do agente", "AnyDesk"])
+                "Ultimo envio", "Versao do agente", "AnyDesk", "Login do Windows (agente)"])
     for r in inv["itens"]:
         x = r["dados"]
-        w.writerow([r["hostname"], r["usuario"], r["filial"] or "(gateway sem filial)", r["ip"], x.get("mascara"),
+        w.writerow([r["hostname"], nome_usuario_txt(r), r["filial"] or "(gateway sem filial)", r["ip"], x.get("mascara"),
                     r["gateway"], x.get("mac"), ", ".join(x.get("dns") or []), x.get("so"), x.get("versao"),
                     x.get("build"), x.get("arquitetura"), x.get("fabricante"), x.get("modelo"), x.get("serie"),
                     x.get("cpu"), num_br(x.get("ram_gb"), 1),
                     " + ".join(f"{dk.get('modelo')} {dk.get('tamanho_gb')} GB {dk.get('tipo') or ''}".strip()
                                for dk in x.get("discos") or []),
-                    r["primeiro_envio"], r["ultimo_envio"], x.get("agente_versao"), x.get("anydesk") or ""])
+                    r["primeiro_envio"], r["ultimo_envio"], x.get("agente_versao"), x.get("anydesk") or "",
+                    r["usuario"]])
     return ("﻿" + buf.getvalue()).encode("utf-8")
 
 
@@ -1877,7 +1926,7 @@ NIVEIS = {"critico": 3, "atencao": 2, "sem_dados": 1, "ok": 0}
 def _item_saude(r, vols, media1h, cfg, agora_dt):
     """Situacao de um PC: discos, memoria, processos e alertas."""
     mon = json.loads(r["mon"]) if r.get("mon") else None
-    it = dict(id=r["id"], hostname=r["hostname"], usuario=r["usuario"], filial=r["filial"], filial_id=r["filial_id"],
+    it = dict(id=r["id"], hostname=r["hostname"], nome_usuario=r["nome_usuario"], filial=r["filial"], filial_id=r["filial_id"],
               host_id=r["host_id"], status=r["status"], ultimo_envio=r["ultimo_envio"], mon_ts=r.get("mon_ts"),
               agente_versao=json.loads(r["dados"]).get("agente_versao") if r.get("dados") else None,
               volumes=[], ram=None, processos=[], apps_qtd=None, alertas=[], nivel="ok")
@@ -1928,7 +1977,7 @@ def _item_saude(r, vols, media1h, cfg, agora_dt):
 
 
 def _linhas_saude(db, where="", args=()):
-    return db.q("SELECT i.id, i.hostname, i.usuario, i.ultimo_envio, i.mon, i.mon_ts, i.dados, i.host_id, h.filial_id, "
+    return db.q("SELECT i.id, i.hostname, i.nome_usuario, i.ultimo_envio, i.mon, i.mon_ts, i.dados, i.host_id, h.filial_id, "
                 "h.status, f.nome filial FROM inventario i LEFT JOIN hosts h ON h.id=i.host_id "
                 "LEFT JOIN filiais f ON f.id=h.filial_id " + where, args)
 
@@ -2336,7 +2385,7 @@ def csv_saude(sd):
     for x in sd["itens"]:
         ram = x["ram"] or {}
         rd = x.get("rede") or {}
-        base = [x["hostname"], x["usuario"], x["filial"] or "(sem filial)", nomes[x["nivel"]]]
+        base = [x["hostname"], nome_usuario_txt(x), x["filial"] or "(sem filial)", nomes[x["nivel"]]]
         fim = [num_br(ram["total_mb"] / 1024, 1) if ram else "", num_br(ram.get("pct"), 1),
                num_br(ram.get("media_1h"), 1), x["apps_qtd"] if x["apps_qtd"] is not None else "",
                num_br(rd.get("rx_mbps_1h"), 2), num_br(rd.get("tx_mbps_1h"), 2), num_br(rd.get("rx_gb_24h"), 3),

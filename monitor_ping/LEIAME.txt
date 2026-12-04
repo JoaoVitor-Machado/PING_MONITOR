@@ -1,4 +1,4 @@
-MONITOR DE FILIAIS v3.9 (01/12/2026)
+MONITOR DE FILIAIS v3.10 (03/12/2026)
 ====================================
 
 O que faz
@@ -57,6 +57,28 @@ O som toca NO NAVEGADOR de quem esta com o painel aberto, nao no servidor.
     Cadastro > filial > Editar > "Tocar alarme quando cair".
   - Depois de recarregar a pagina, o alarme volta sozinho no primeiro clique
     em qualquer lugar do painel.
+
+QUEDA DO PROPRIO SERVIDOR (v3.10)
+---------------------------------
+Se numa rodada NENHUM roteador principal responde, quem esta sem rede e o
+servidor (ou o link dele), nao as filiais. A regra so vale com 2 filiais ou
+mais com roteador ativo; com 1 filial so, a queda conta para a filial.
+  - A rodada e descartada para todos os dispositivos (PCs inclusive): nao
+    grava ping, nao conta falha, nao muda status, nao cria queda. Cada um
+    fica como estava (filial que ja estava FORA continua FORA).
+  - Disponibilidade: esse tempo nao entra na conta de nenhuma filial
+    (calendario, relatorio, meta). Na linha do tempo da filial o trecho fica
+    marrom: "servidor sem rede".
+  - Aviso: faixa laranja "SERVIDOR SEM REDE desde ..." no topo do painel, sem
+    som, e o quadro da visao geral diz "situacao das filiais desconhecida".
+    Aparece depois de 3 rodadas seguidas (o mesmo limite das filiais); com
+    menos, as rodadas so sao descartadas. So ve quem ainda alcanca o
+    servidor; se ele sumir de vez vale "O MONITOR NAO RESPONDE".
+  - Registro: monitor.log ("SERVIDOR SEM REDE" e "SERVIDOR VOLTOU depois
+    de ..."), ultimos eventos da visao geral e Relatorio do mes (quadro
+    "Quedas do proprio servidor" e bloco no CSV).
+  - Monitor parado no meio da queda: ao religar, a queda e fechada na ultima
+    rodada sem resposta.
 
 Status
   OK         respondeu na ultima rodada (mesmo com alguma perda)
@@ -411,6 +433,7 @@ Arquivos
                          (situacao atual), pc_comandos (pedidos de reinicio
                          e resultado, fica)
   (no monitor.db, v3.9) inventario.nome_usuario (nome digitado no painel)
+  (no monitor.db, v3.10) servidor_quedas (quedas do proprio servidor, fica)
   agente_certificado.pem / agente_chave.pem
                          certificado HTTPS dos agentes (criado sozinho; se
                          apagar, um novo e gerado e os PCs param de enviar

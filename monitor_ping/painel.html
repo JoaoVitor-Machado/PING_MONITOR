@@ -46,6 +46,8 @@ header .dir{margin-left:auto;display:flex;gap:8px;align-items:center;font-size:1
 /* ---------- alarme ---------- */
 #alarme{display:none;position:sticky;top:58px;z-index:19;background:linear-gradient(90deg,#8d0f13,#E31E24);color:#fff;padding:11px 20px;box-shadow:0 6px 24px rgba(227,30,36,.45);animation:pisca 1s infinite}
 #alarme.mudo{animation:none;background:#3d1214}
+#srvqueda{display:none;background:linear-gradient(90deg,#5c2a06,#a8560c);color:#fff;padding:11px 20px;border-bottom:1px solid #050e17}
+#srvqueda b{font-size:16px;margin-right:12px}
 #alarme .lin{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center}
 #alarme b.t{font-size:16px;letter-spacing:.3px}
 #alarme a{color:#fff;text-decoration:underline}
@@ -316,6 +318,7 @@ body.tv #alarme{top:0}
   </div>
 </header>
 <div id="alarme"></div>
+<div id="srvqueda"></div>
 <main id="app"></main>
 <div id="tv"></div>
 <div id="paleta"><div class="box"><input id="pInput" placeholder="Buscar filial, dispositivo, IP, operadora..." autocomplete="off"><div class="res" id="pRes"></div><div class="rod"><span><kbd>↑</kbd><kbd>↓</kbd> navegar</span><span><kbd>Enter</kbd> abrir</span><span><kbd>Esc</kbd> fechar</span></div></div></div>
@@ -424,10 +427,19 @@ function verificarAlarme(alarmes){
   box.replaceChildren(lin);
   if(novos.length)tocarSirene();else pararSirene();
 }
+// v3.10: nenhuma filial respondeu = o servidor esta sem rede; as filiais nao sao marcadas (so aviso, sem som)
+let srvQueda=null;
+function faixaServidor(q){
+  srvQueda=q||null;const box=$('#srvqueda');
+  if(!q){box.style.display='none';return}
+  box.replaceChildren(el('b',{text:'⚠ SERVIDOR SEM REDE desde '+dh(q.desde)+' ('+haQuanto(q.desde)+')'}),
+    el('span',{text:'Nenhuma filial responde ao ping. O problema e do servidor (ou do link dele), entao as filiais nao estao sendo marcadas como fora e esse periodo nao conta na disponibilidade.'}));
+  box.style.display='block';
+}
 async function verificarStatus(){
   try{const s=await api('GET','/api/status');falhasStatus=0;
     document.title=(s.fora?'('+s.fora+' SEM PING) ':'')+'Monitor de Filiais';favicon(s.fora);
-    verificarAlarme(s.alarmes);
+    verificarAlarme(s.alarmes);faixaServidor(s.servidor_sem_rede);
   }catch(e){falhasStatus++;if(falhasStatus>=3){verificarAlarme([{chave:'monitor'}]);favicon(99)}}
 }
 $('#somBtn').onclick=()=>{if(!som.ativo)ativarSom();else{tocarSirene();setTimeout(()=>{if(!alarmesAtuais.some(a=>!silenciados.has(a.chave)))pararSirene()},1500)}};
@@ -498,12 +510,12 @@ function grafico(cont,o){
 function linhaTempo(cont,o){
   const W=Math.max(320,cont.clientWidth||700),H=26,pl=44,pr=12,n=o.labels.length,iw=W-pl-pr,step=n?iw/n:iw;
   let s=`<svg viewBox="0 0 ${W} ${H}" height="${H}" xmlns="http://www.w3.org/2000/svg"><rect x="${pl}" y="3" width="${iw}" height="${H-6}" rx="5" fill="#16293b"/>`;
-  o.disp.forEach((d,i)=>{if(d==null)return;s+=`<rect x="${(pl+i*step).toFixed(2)}" y="3" width="${(step+.6).toFixed(2)}" height="${H-6}" fill="${corBatida(d,o.perda[i])}"/>`});
+  o.disp.forEach((d,i)=>{if(o.srv&&o.srv[i]){s+=`<rect x="${(pl+i*step).toFixed(2)}" y="3" width="${(step+.6).toFixed(2)}" height="${H-6}" fill="#6b5a3a"/>`;return}if(d==null)return;s+=`<rect x="${(pl+i*step).toFixed(2)}" y="3" width="${(step+.6).toFixed(2)}" height="${H-6}" fill="${corBatida(d,o.perda[i])}"/>`});
   s+=`<rect x="${pl}" y="3" width="${iw}" height="${H-6}" rx="5" fill="none" stroke="#050e17" stroke-width="2"/></svg>`;
   cont.innerHTML='';const box=el('div',{class:'graf'});box.innerHTML=s;const dica=el('div',{class:'dica'});box.append(dica);cont.append(box);
   const svg=box.querySelector('svg');
   svg.addEventListener('pointermove',ev=>{const r=svg.getBoundingClientRect(),x=(ev.clientX-r.left)*W/r.width,i=Math.floor((x-pl)/step);if(i<0||i>=n){dica.style.display='none';return}
-    dica.replaceChildren(el('div',{style:'font-weight:700',text:o.fmtDica(o.labels[i])}),el('div',{text:o.disp[i]==null?'sem medicao':'respondeu em '+pct(o.disp[i],0)+' das rodadas · perda '+fmt(o.perda[i],1)+'%'}));
+    dica.replaceChildren(el('div',{style:'font-weight:700',text:o.fmtDica(o.labels[i])}),el('div',{text:o.srv&&o.srv[i]?'servidor sem rede: filiais nao medidas (fora do calculo)':o.disp[i]==null?'sem medicao':'respondeu em '+pct(o.disp[i],0)+' das rodadas · perda '+fmt(o.perda[i],1)+'%'}));
     dica.style.display='block';const px=x/W*r.width;dica.style.left=(px+14+dica.offsetWidth>r.width?px-dica.offsetWidth-14:px+14)+'px';dica.style.top='30px'});
   svg.addEventListener('pointerleave',()=>dica.style.display='none');
 }
@@ -522,7 +534,7 @@ function barraBatidas(serie,qtd=40){
   const ult=(serie||[]).slice(-qtd),vazios=Math.max(0,qtd-ult.length);
   const box=el('div',{class:'hb'});
   for(let i=0;i<vazios;i++)box.append(el('i',{style:'background:#16293b;color:transparent'}));
-  ult.forEach(x=>{const c=corBatida(x.disp,x.perda);box.append(el('i',{style:`background:${c};color:${c}`,title:dh(x.t)+' · '+(x.disp>=100?(x.perda>0?'perdeu '+fmt(x.perda,0)+'% dos pacotes':'respondeu')+' · '+fmt(x.ms,0)+' ms':'sem resposta')}))});
+  ult.forEach(x=>{if(x.servidor){box.append(el('i',{style:'background:#6b5a3a;color:#6b5a3a',title:dh(x.t)+' · servidor sem rede (fora do calculo)'}));return}const c=corBatida(x.disp,x.perda);box.append(el('i',{style:`background:${c};color:${c}`,title:dh(x.t)+' · '+(x.disp>=100?(x.perda>0?'perdeu '+fmt(x.perda,0)+'% dos pacotes':'respondeu')+' · '+fmt(x.ms,0)+' ms':'sem resposta')}))});
   return box}
 
 // ================================================================ VISAO GERAL
@@ -564,7 +576,7 @@ async function telaGeral(){
   const tot=F.length||1;
   const hero=el('div',{class:'card'},el('div',{class:'hero'},donut(media,'media 30 dias'),
     el('div',{class:'estado'},
-      el('h3',{},nFora?el('em',{class:'r',text:nFora+(nFora>1?' filiais sem link':' filial sem link')}):el('em',{text:'Todas as filiais no ar'}),nFora?'':el('span',{class:'mut',style:'font-size:14px;font-weight:400;margin-left:10px',text:F.length+' filiais, '+todos.length+' dispositivos'})),
+      el('h3',{},srvQueda?el('em',{class:'r',text:'Servidor sem rede: situacao das filiais desconhecida'}):nFora?el('em',{class:'r',text:nFora+(nFora>1?' filiais sem link':' filial sem link')}):el('em',{text:'Todas as filiais no ar'}),nFora?'':el('span',{class:'mut',style:'font-size:14px;font-weight:400;margin-left:10px',text:F.length+' filiais, '+todos.length+' dispositivos'})),
       el('div',{class:'pilha'},el('i',{style:`width:${nOk/tot*100}%;background:linear-gradient(90deg,#00558C,#2b8fd6)`,title:nOk+' no ar'}),el('i',{style:`width:${nFal/tot*100}%;background:#f2a33a`,title:nFal+' falhando'}),el('i',{style:`width:${nFora/tot*100}%;background:#E31E24`,title:nFora+' sem link'})),
       el('div',{class:'peq mut',text:`${nOk} no ar · ${nFal} falhando · ${nFora} sem link · ping a cada ${d.intervalo} s · ultima rodada ${d.ultima_rodada?d.ultima_rodada.slice(11,19):'-'} (levou ${fmt(d.duracao_rodada,1)} s)`}),
       el('div',{class:'mini'},
@@ -594,7 +606,9 @@ async function telaGeral(){
   comLat.forEach(({f,v})=>rk.append(el('div',{class:'l',onclick:()=>location.hash='#/filial/'+f.id},el('span',{text:f.nome}),el('div',{class:'t'},el('i',{style:v==null?'width:100%;background:#E31E24':`width:${Math.max(2,v/mxl*100)}%`})),el('span',{class:'v'+(v==null?' abaixo':''),text:v==null?'sem link':fmt(v,0)+' ms'}))));
   if(!comLat.length)rk.append(el('div',{class:'mut',text:'Sem filiais.'}));
   const feed=el('div',{class:'feed'});
-  d.eventos.slice(0,14).forEach(e=>feed.append(el('div',{class:'ev '+e.tipo,onclick:()=>e.filial_id&&(location.hash='#/filial/'+e.filial_id)},el('div',{class:'q',text:dh(e.ts)+' · '+haQuanto(e.ts)}),
+  d.eventos.slice(0,14).forEach(e=>feed.append(e.servidor?el('div',{class:'ev '+e.tipo},el('div',{class:'q',text:dh(e.ts)+' · '+haQuanto(e.ts)}),
+    el('div',{},el('b',{text:'Servidor do monitor'}),' ',e.tipo=='CAIU'?el('span',{class:'abaixo',text:'sem rede'}):el('span',{class:'up',text:'voltou'+(e.duracao?' depois de '+e.duracao:'')})),el('div',{class:'peq mut',text:'nenhuma filial respondia · filiais nao marcadas'})):
+    el('div',{class:'ev '+e.tipo,onclick:()=>e.filial_id&&(location.hash='#/filial/'+e.filial_id)},el('div',{class:'q',text:dh(e.ts)+' · '+haQuanto(e.ts)}),
     el('div',{},el('b',{text:e.filial||'-'}),' ',e.tipo=='CAIU'?el('span',{class:'abaixo',text:'caiu'}):el('span',{class:'up',text:'voltou'+(e.duracao?' depois de '+e.duracao:'')})),el('div',{class:'peq mut',text:(e.dtipo||'')+(e.dnome?' - '+e.dnome:'')+' · '+e.endereco}))));
   if(!d.eventos.length)feed.append(el('div',{class:'mut',text:'Nenhuma queda registrada.'}));
   const lado=el('div',{class:'lado'},el('div',{class:'card'},el('h2',{},'Latencia agora',el('span',{class:'mut peq',text:'roteador principal, da maior para a menor'})),rk),el('div',{class:'card'},el('h2',{text:'Ultimos acontecimentos'}),feed));
@@ -906,14 +920,14 @@ async function desenharGraficos(box,f,hid){
     el('div',{class:'faixa-per'},seg,el('span',{class:'mut peq',text:'ou de'}),iDe,el('span',{class:'mut peq',text:'ate'}),iAte,aplicar,
       per.de?el('button',{class:'l',text:'↺ voltar para 24 h',onclick:()=>{estado.per={horas:24};telaFilial(f.id,true)}}):null,
       el('span',{class:'mut peq',style:'margin-left:auto',text:dh(s.de)+' → '+dh(s.ate)+' · ponto a cada '+balde+' · arraste no grafico para dar zoom'})),
-    kp,gt('Linha do tempo',[['#2b8fd6','respondeu'],['#f2a33a','perdeu pacotes'],['#E31E24','sem resposta']]),gT,
+    kp,gt('Linha do tempo',[['#2b8fd6','respondeu'],['#f2a33a','perdeu pacotes'],['#E31E24','sem resposta'],['#6b5a3a','servidor sem rede']]),gT,
     gt('Latencia (ms)',[['#2b8fd6','media'],['rgba(43,143,214,.35)','minima-maxima']]),g1,
     el('div',{class:'grid2'},el('div',{},gt('Perda de pacotes (%)'),g2),el('div',{},gt('Jitter · variacao da latencia (ms)'),g3)));
   const L=s.serie.map(x=>x.t),seg_=(parseLocal(s.ate)-parseLocal(s.de))/1000;
   const fx=seg_<=86400*1.01?(t=>t.slice(11,16)):seg_<=86400*8?(t=>t.slice(8,10)+'/'+t.slice(5,7)+' '+t.slice(11,13)+'h'):(t=>t.slice(8,10)+'/'+t.slice(5,7));
   const fd=t=>{const a=parseLocal(t),b=new Date(a.getTime()+s.balde*1000);return s.balde<=60?dh(t):dh(t)+' – '+pad(b.getHours())+':'+pad(b.getMinutes())};
   const zoom=(i0,i1)=>{const a=L[i0],b=isoLocal(new Date(parseLocal(L[i1]).getTime()+s.balde*1000));estado.per={de:a,ate:b};telaFilial(f.id,true)};
-  linhaTempo(gT,{labels:L,disp:s.serie.map(x=>x.disp),perda:s.serie.map(x=>x.perda),fmtDica:fd});
+  linhaTempo(gT,{labels:L,disp:s.serie.map(x=>x.disp),perda:s.serie.map(x=>x.perda),srv:s.serie.map(x=>!!x.servidor),fmtDica:fd});
   grafico(g1,{labels:L,fmtX:fx,fmtDica:fd,onZoom:zoom,altura:240,series:[{nome:'Media',cor:'#2b8fd6',tipo:'area',vals:s.serie.map(x=>x.ms),banda:[s.serie.map(x=>x.ms_min),s.serie.map(x=>x.ms_max)],un:' ms',larg:2.2}],
     extraDica:i=>{const x=s.serie[i];return x.ms_max!=null?el('div',{class:'mut',text:'min '+fmt(x.ms_min,0)+' · max '+fmt(x.ms_max,0)+' ms'}):null}});
   grafico(g2,{labels:L,fmtX:fx,fmtDica:fd,onZoom:zoom,altura:170,ymax:Math.max(10,...s.serie.map(x=>Math.ceil((x.perda||0)/10)*10)),series:[{nome:'Perda',tipo:'barra',cor:'#E31E24',pularZero:true,vals:s.serie.map(x=>x.perda),un:'%',casas:1}]});
@@ -1435,8 +1449,17 @@ async function telaRelatorio(){
       el('p',{class:'mut peq',style:'margin:-6px 0 0',text:`Disponibilidade do roteador principal de cada filial. Setas: variacao em pontos contra ${nomeMes(d.mes_ant).toLowerCase()}.`})),
     kp,
     el('div',{class:'card'},el('h2',{},'Filiais',el('span',{class:'mut peq',text:'da pior para a melhor · linha vermelha = meta '+metaTxt()})),rank),
-    el('div',{class:'card'},el('h2',{text:'Por operadora'}),d.operadoras.length?ops:el('p',{class:'mut',text:'Sem medicao no mes.'})));
+    el('div',{class:'card'},el('h2',{text:'Por operadora'}),d.operadoras.length?ops:el('p',{class:'mut',text:'Sem medicao no mes.'})),
+    cartaoQuedasServidor(d.servidor));
 }
+function cartaoQuedasServidor(S){
+  const c=el('div',{class:'card'},el('h2',{},'Quedas do proprio servidor',el('span',{class:'mut peq',text:'nenhuma filial respondia · esse tempo nao conta na disponibilidade das filiais'})));
+  if(!S||!S.quedas){c.append(el('p',{class:'mut',text:'Nenhuma no mes.'}));return c}
+  c.append(el('p',{class:'peq',text:S.quedas+' queda(s) · '+S.fora+' no total'}));
+  const tb=el('tbody');
+  for(const q of S.lista)tb.append(el('tr',{},el('td',{text:dh(q.inicio)}),el('td',{text:q.aberta?'em andamento':dh(q.fim)}),el('td',{text:q.duracao})));
+  c.append(el('table',{},el('thead',{},el('tr',{},...['Inicio','Fim','Duracao'].map(x=>el('th',{text:x})))),tb));
+  return c}
 
 // ================================================================ CADASTRO
 async function telaCadastro(fid){

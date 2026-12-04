@@ -24,10 +24,11 @@ Uso:
     pythonw monitor_ping.py                 (segundo plano, abre o navegador)
     python  monitor_ping.py --sem-navegador (com console, para ver o log)
 """
-VERSAO = "3.9"
+VERSAO = "3.10"
 
 import argparse
 import base64
+import calendar
 import configparser
 import csv
 import hashlib
@@ -304,6 +305,11 @@ class Banco:
                     campo TEXT NOT NULL, antes TEXT NOT NULL DEFAULT '', depois TEXT NOT NULL DEFAULT '');
                 CREATE INDEX IF NOT EXISTS ix_pcaud_inv ON pc_auditoria(inv_id, ts);
                 CREATE INDEX IF NOT EXISTS ix_pcaud_ts ON pc_auditoria(ts);
+                -- v3.10: quedas do proprio servidor (nenhuma filial respondeu na rodada). fim NULL = em andamento
+                CREATE TABLE IF NOT EXISTS servidor_quedas (
+                    id INTEGER PRIMARY KEY, inicio TEXT NOT NULL, ultima TEXT NOT NULL, fim TEXT,
+                    rodadas INTEGER NOT NULL, duracao_s INTEGER);
+                CREATE INDEX IF NOT EXISTS ix_srvq ON servidor_quedas(inicio);
                 -- v3.8: servicos do Windows. Lista: inv_id 0 = todos os PCs, senao so aquele PC
                 CREATE TABLE IF NOT EXISTS servicos_lista (
                     inv_id INTEGER NOT NULL DEFAULT 0, nome TEXT NOT NULL COLLATE NOCASE, criado_em TEXT NOT NULL,
@@ -431,11 +437,14 @@ class Monitor(threading.Thread):
         self.duracao_rodada = None
         self.ultima_limpeza = 0.0
         self.dia_atual = date.today().isoformat()
+        # v3.10: rodadas seguidas sem resposta de nenhuma filial (problema do servidor, nao das filiais)
+        self.perdidas, self.perdida_ini, self.queda_id = 0, None, None
 
     def run(self):
         log.info("Monitor iniciado: intervalo %ss, %d pings por rodada, alarme com %d rodadas sem resposta",
                  self.cfg.intervalo, self.cfg.pings_por_rodada, self.cfg.falhas_para_alerta)
         self.recalcular_diario()
+        self.fechar_queda_aberta()
         while not self.parar.is_set():
             inicio = time.monotonic()
             try:
@@ -483,10 +492,61 @@ class Monitor(threading.Thread):
                 resultados = list(ex.map(
                     lambda h: pingar(h["endereco"], self.cfg.pings_por_rodada, self.cfg.timeout_ms), hosts))
             ts = agora()
-            for h, r in zip(hosts, resultados):
-                self.registrar(h, r, ts)
-            self.db.agregar_dia(ts[:10], self.cfg.intervalo, self.cfg.intervalo_pcs)
+            if self.servidor_sem_rede(hosts, resultados):
+                self.rodada_perdida(ts)  # nada e gravado para nenhum dispositivo
+            else:
+                self.rede_voltou(ts)
+                for h, r in zip(hosts, resultados):
+                    self.registrar(h, r, ts)
+                self.db.agregar_dia(ts[:10], self.cfg.intervalo, self.cfg.intervalo_pcs)
         self.ultima_rodada = agora()
+
+    # ------------------------------------------------ v3.10: queda do proprio servidor
+    @staticmethod
+    def servidor_sem_rede(hosts, resultados):
+        """Nenhum roteador principal respondeu nesta rodada (com 2 filiais ou mais): quem esta sem rede e o
+        servidor, nao as filiais. Com 1 filial so nao da para separar e a rodada vale normalmente."""
+        principais = [(h, r) for h, r in zip(hosts, resultados) if h["principal"] and h["filial_id"]]
+        if len({h["filial_id"] for h, _ in principais}) < 2:
+            return False
+        return not any(r["recebidos"] > 0 for _, r in principais)
+
+    def rodada_perdida(self, ts):
+        self.perdidas += 1
+        self.perdida_ini = self.perdida_ini or ts
+        if self.perdidas == 1:
+            log.info("Rodada descartada: nenhuma filial respondeu (as filiais nao sao marcadas)")
+        if self.queda_id:
+            self.db.x("UPDATE servidor_quedas SET ultima=?, rodadas=? WHERE id=?", (ts, self.perdidas, self.queda_id))
+        elif self.perdidas >= self.cfg.falhas_para_alerta:
+            self.queda_id = self.db.x("INSERT INTO servidor_quedas (inicio, ultima, rodadas) VALUES (?,?,?)",
+                                      (self.perdida_ini, ts, self.perdidas))
+            log.warning("SERVIDOR SEM REDE: nenhuma filial responde desde %s; as filiais nao estao sendo marcadas "
+                        "como fora e o periodo nao conta na disponibilidade", self.perdida_ini)
+
+    def rede_voltou(self, ts):
+        if self.queda_id:
+            dur = int((datetime.strptime(ts, FMT) - datetime.strptime(self.perdida_ini, FMT)).total_seconds())
+            self.db.x("UPDATE servidor_quedas SET fim=?, duracao_s=? WHERE id=?", (ts, dur, self.queda_id))
+            log.warning("SERVIDOR VOLTOU: filiais respondendo de novo depois de %s (%d rodada(s) descartada(s))",
+                        fmt_duracao(dur), self.perdidas)
+        elif self.perdidas:
+            log.info("%d rodada(s) descartada(s) sem nenhuma filial respondendo (curto demais para contar como "
+                     "queda do servidor)", self.perdidas)
+        self.perdidas, self.perdida_ini, self.queda_id = 0, None, None
+
+    def fechar_queda_aberta(self):
+        """Programa parado no meio de uma queda do servidor: fecha na ultima rodada sem resposta."""
+        abertas = self.db.q("SELECT id, inicio, ultima FROM servidor_quedas WHERE fim IS NULL")
+        for r in abertas:
+            dur = int((datetime.strptime(r["ultima"], FMT) - datetime.strptime(r["inicio"], FMT)).total_seconds())
+            self.db.x("UPDATE servidor_quedas SET fim=ultima, duracao_s=? WHERE id=?", (dur, r["id"]))
+            log.info("Queda do servidor de %s fechada em %s (monitor foi parado durante a queda)", r["inicio"], r["ultima"])
+
+    def queda_servidor(self):
+        if not self.queda_id:
+            return None
+        return dict(desde=self.perdida_ini, rodadas=self.perdidas)
 
     def registrar(self, h, r, ts):
         atual = self.db.q("SELECT * FROM hosts WHERE id = ?", (h["id"],))
@@ -602,6 +662,7 @@ def calcular_alarmes(filiais):
 def dados_status(db: Banco, monitor):
     filiais = carregar_filiais(db)
     return dict(alarmes=calcular_alarmes(filiais), ultima_rodada=monitor.ultima_rodada,
+                servidor_sem_rede=monitor.queda_servidor(),
                 fora=sum(1 for f in filiais for d in f["dispositivos"] if d["status"] == "FORA" and d["origem"] != "agente"),
                 agora=agora())
 
@@ -639,9 +700,28 @@ def dados_geral(db: Banco, cfg: Config, mes: str):
     eventos = db.q("SELECT e.ts, e.tipo, e.duracao_s, h.id host_id, h.tipo dtipo, h.nome dnome, h.endereco, "
                    "h.principal, f.id filial_id, f.nome filial FROM eventos e JOIN hosts h ON h.id=e.host_id "
                    "LEFT JOIN filiais f ON f.id=h.filial_id ORDER BY e.ts DESC, e.id DESC LIMIT 40")
+    eventos += eventos_servidor(db, 40)
+    eventos.sort(key=lambda e: e["ts"], reverse=True)
+    eventos = eventos[:40]
     for e in eventos:
         e["duracao"] = fmt_duracao(e["duracao_s"])
     return dict(filiais=filiais, eventos=eventos, mes=mes, dias_mes=fim.day, hoje=hoje.isoformat())
+
+
+def eventos_servidor(db, limite):
+    """v3.10: quedas do proprio servidor no formato da lista de eventos (servidor=True, sem filial)."""
+    ev = []
+    for s in db.q("SELECT inicio, fim, duracao_s FROM servidor_quedas ORDER BY inicio DESC LIMIT ?", (limite,)):
+        ev.append(dict(ts=s["inicio"], tipo="CAIU", duracao_s=None, servidor=True))
+        if s["fim"]:
+            ev.append(dict(ts=s["fim"], tipo="VOLTOU", duracao_s=s["duracao_s"], servidor=True))
+    return ev
+
+
+def quedas_servidor(db, de, ate):
+    """Quedas do servidor que tocam o periodo [de, ate] (textos FMT). A aberta vai ate agora."""
+    return db.q("SELECT id, inicio, COALESCE(fim, ?) fim, fim IS NULL aberta, rodadas, duracao_s FROM servidor_quedas "
+                "WHERE inicio <= ? AND COALESCE(fim, ?) >= ? ORDER BY inicio", (agora(), ate, agora(), de))
 
 
 def dados_filial(db: Banco, fid: int, mes: str):
@@ -717,6 +797,20 @@ def dados_serie(db: Banco, cfg: Config, hid: int, qs):
         (balde, balde, hid, de.strftime(FMT), ate.strftime(FMT)))
     for s in serie:
         s["disp"] = disp(s["n"], s["ok"])
+    # v3.10: intervalos sem medicao porque o servidor estava sem rede viram pontos vazios marcados
+    tem = {s["t"] for s in serie}
+    for q in quedas_servidor(db, de.strftime(FMT), ate.strftime(FMT)):
+        a = max(datetime.strptime(q["inicio"], FMT), de)
+        b = min(datetime.strptime(q["fim"], FMT), ate)
+        k = (calendar.timegm(a.timetuple()) // balde) * balde
+        while k <= calendar.timegm(b.timetuple()):
+            tb = datetime.fromtimestamp(k, timezone.utc).strftime(FMT)
+            if tb not in tem:
+                tem.add(tb)
+                serie.append(dict(t=tb, n=0, ok=0, ms=None, ms_min=None, ms_max=None, perda=None, jitter=None,
+                                  disp=None, servidor=True))
+            k += balde
+    serie.sort(key=lambda s: s["t"])
     r = db.q("SELECT COUNT(*) rod, SUM(ok) ok, AVG(CASE WHEN ok=1 THEN ms END) ms, "
              "MAX(CASE WHEN ok=1 THEN ms END) ms_max, AVG(perda) perda, AVG(CASE WHEN ok=1 THEN jitter END) jitter "
              "FROM pings WHERE host_id=? AND ts >= ? AND ts <= ?", (hid, de.strftime(FMT), ate.strftime(FMT)))[0]
@@ -764,7 +858,12 @@ def dados_relatorio(db: Banco, cfg: Config, mes: str):
         filiais=len(medidas), na_meta=sum(1 for l in medidas if l["meta_ok"]),
         media=round(sum(l["disp"] for l in medidas) / len(medidas), 2) if medidas else None,
         quedas=sum(l["quedas"] for l in medidas), fora=fmt_duracao(sum(l["fora_s"] for l in medidas)))
-    return dict(mes=mes, mes_ant=ant, filiais=linhas, operadoras=operadoras, resumo=resumo)
+    sq = quedas_servidor(db, ini.isoformat() + " 00:00:00", fim.isoformat() + " 23:59:59")
+    for q in sq:
+        q["duracao_s"] = int((datetime.strptime(q["fim"], FMT) - datetime.strptime(q["inicio"], FMT)).total_seconds())
+        q["duracao"] = fmt_duracao(q["duracao_s"])
+    servidor = dict(quedas=len(sq), fora=fmt_duracao(sum(q["duracao_s"] for q in sq)), lista=sq)
+    return dict(mes=mes, mes_ant=ant, filiais=linhas, operadoras=operadoras, resumo=resumo, servidor=servidor)
 
 
 def csv_relatorio(rel, meta):
@@ -782,6 +881,13 @@ def csv_relatorio(rel, meta):
     w.writerow(["Operadora", "Filiais", "Disponibilidade %", "Filiais abaixo da meta", "Quedas", "Tempo indisponivel"])
     for o in rel["operadoras"]:
         w.writerow([o["operadora"], o["filiais"], num_br(o["disp"], 2), o["abaixo"], o["quedas"], o["fora"]])
+    w.writerow([])
+    w.writerow(["Quedas do proprio servidor (nenhuma filial respondia; periodo fora do calculo das filiais)"])
+    w.writerow(["Inicio", "Fim", "Duracao"])
+    for q in rel["servidor"]["lista"]:
+        w.writerow([q["inicio"], "(em andamento)" if q["aberta"] else q["fim"], q["duracao"]])
+    if not rel["servidor"]["lista"]:
+        w.writerow(["Nenhuma no mes"])
     return ("﻿" + buf.getvalue()).encode("utf-8")
 
 

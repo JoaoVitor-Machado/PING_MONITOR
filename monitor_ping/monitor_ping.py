@@ -24,7 +24,7 @@ Uso:
     pythonw monitor_ping.py                 (segundo plano, abre o navegador)
     python  monitor_ping.py --sem-navegador (com console, para ver o log)
 """
-VERSAO = "3.10"
+VERSAO = "3.11"
 
 import argparse
 import base64
@@ -305,6 +305,15 @@ class Banco:
                     campo TEXT NOT NULL, antes TEXT NOT NULL DEFAULT '', depois TEXT NOT NULL DEFAULT '');
                 CREATE INDEX IF NOT EXISTS ix_pcaud_inv ON pc_auditoria(inv_id, ts);
                 CREATE INDEX IF NOT EXISTS ix_pcaud_ts ON pc_auditoria(ts);
+                -- v3.11: catalogo de programas (nome sem versao + fabricante), montado com o que os agentes mandam.
+                -- permitido=1 vale para todos os PCs; programas_pc = permitido so naquele PC
+                CREATE TABLE IF NOT EXISTS programas (
+                    id INTEGER PRIMARY KEY, base TEXT NOT NULL COLLATE NOCASE,
+                    fabricante TEXT NOT NULL DEFAULT '' COLLATE NOCASE, permitido INTEGER NOT NULL DEFAULT 0,
+                    primeiro_visto TEXT NOT NULL, alterado TEXT NOT NULL DEFAULT '', UNIQUE (base, fabricante));
+                CREATE TABLE IF NOT EXISTS programas_pc (
+                    inv_id INTEGER NOT NULL, programa_id INTEGER NOT NULL, criado_em TEXT NOT NULL,
+                    PRIMARY KEY (inv_id, programa_id)) WITHOUT ROWID;
                 -- v3.10: quedas do proprio servidor (nenhuma filial respondeu na rodada). fim NULL = em andamento
                 CREATE TABLE IF NOT EXISTS servidor_quedas (
                     id INTEGER PRIMARY KEY, inicio TEXT NOT NULL, ultima TEXT NOT NULL, fim TEXT,
@@ -351,6 +360,16 @@ class Banco:
                     self.con.execute(f"ALTER TABLE pings ADD COLUMN {c} {t}")
             self.con.execute("UPDATE pings SET enviados=1, recebidos=ok, perda=CASE WHEN ok=1 THEN 0 ELSE 100 END "
                              "WHERE enviados IS NULL")
+            # v3.11: base = nome sem versao (chave do catalogo junto com o fabricante); aviso na instalacao
+            if "base" not in {r[1] for r in self.con.execute("PRAGMA table_info(pc_apps)")}:
+                self.con.execute("ALTER TABLE pc_apps ADD COLUMN base TEXT NOT NULL DEFAULT ''")
+            if "nao_permitido" not in {r[1] for r in self.con.execute("PRAGMA table_info(pc_apps_eventos)")}:
+                self.con.execute("ALTER TABLE pc_apps_eventos ADD COLUMN nao_permitido INTEGER NOT NULL DEFAULT 0")
+            for r in self.con.execute("SELECT inv_id, chave, nome FROM pc_apps WHERE base=''").fetchall():
+                self.con.execute("UPDATE pc_apps SET base=? WHERE inv_id=? AND chave=?",
+                                 (nome_base(r["nome"]), r["inv_id"], r["chave"]))
+            self.con.execute("INSERT OR IGNORE INTO programas (base, fabricante, primeiro_visto) "
+                             "SELECT base, fabricante, MIN(visto_desde) FROM pc_apps GROUP BY base, fabricante")
             # v3 -> v3.1: localizacao da filial (CEP, endereco, coordenadas para o mapa)
             col_f = {r[1] for r in self.con.execute("PRAGMA table_info(filiais)")}
             for c, t in (("cep", "TEXT NOT NULL DEFAULT ''"), ("local", "TEXT NOT NULL DEFAULT ''"),
@@ -701,11 +720,13 @@ def dados_geral(db: Banco, cfg: Config, mes: str):
                    "h.principal, f.id filial_id, f.nome filial FROM eventos e JOIN hosts h ON h.id=e.host_id "
                    "LEFT JOIN filiais f ON f.id=h.filial_id ORDER BY e.ts DESC, e.id DESC LIMIT 40")
     eventos += eventos_servidor(db, 40)
+    pcs_np = len(nao_permitidos(db))
     eventos.sort(key=lambda e: e["ts"], reverse=True)
     eventos = eventos[:40]
     for e in eventos:
         e["duracao"] = fmt_duracao(e["duracao_s"])
-    return dict(filiais=filiais, eventos=eventos, mes=mes, dias_mes=fim.day, hoje=hoje.isoformat())
+    return dict(filiais=filiais, eventos=eventos, mes=mes, dias_mes=fim.day, hoje=hoje.isoformat(),
+                pcs_nao_permitido=pcs_np)
 
 
 def eventos_servidor(db, limite):
@@ -1084,6 +1105,8 @@ def criar_handler(app: App):
                 return self._json(d)
             if p == ["api", "saude"]:
                 return self._json(dados_saude(app.db, app.cfg))
+            if p == ["api", "programas"]:
+                return self._json(dados_programas(app.db))
             if p == ["api", "servicos"]:
                 d = dados_servicos(app.db)
                 d["reinicio_liberado"] = exige_senha
@@ -1181,6 +1204,16 @@ def criar_handler(app: App):
                         app.db.x("DELETE FROM servicos_lista WHERE nome=? AND inv_id<>0", (nome,))
                     app.db.x("INSERT INTO servicos_lista (inv_id, nome, criado_em) VALUES (?,?,?)", (iid, nome, agora()))
                     log.info("Servicos: %s incluido na lista (%s)", nome, f"PC {iid}" if iid else "todos os PCs")
+                    return self._json({"ok": True})
+                if p == ["api", "programas", "permitir"]:   # catalogo: vale para todos os PCs
+                    n = permitir_programas(app.db, dados.get("ids"), bool(dados.get("permitido")))
+                    return self._json({"ok": True, "alterados": n})
+                if p == ["api", "programas", "pc"]:   # excecao: permitido so naquele PC
+                    try:
+                        permitir_no_pc(app.db, int(dados.get("inv_id") or 0), int(dados.get("programa_id") or 0),
+                                       bool(dados.get("permitido")))
+                    except LookupError as ex:
+                        return self._json({"erro": str(ex)}, 404)
                     return self._json({"ok": True})
                 if p == ["api", "servicos", "remover"]:
                     nome, iid = str(dados.get("nome") or ""), int(dados.get("inv_id") or 0)
@@ -1842,7 +1875,7 @@ def servidor_do_agente(handler):
 
 # ---------------------------------------------------------------- monitoramento dos PCs (v3.3)
 TABELAS_PC = ("pc_volumes", "pc_volumes_dia", "pc_metricas", "pc_ram_dia", "pc_apps", "pc_apps_eventos",
-              "pc_rede", "pc_rede_dia", "pc_auditoria", "pc_servicos", "servicos_lista")
+              "pc_rede", "pc_rede_dia", "pc_auditoria", "pc_servicos", "servicos_lista", "programas_pc")
 RE_DATA = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -1920,6 +1953,96 @@ def _validar_rede(r):
                 tx_pico=round(_num(r.get("tx_pico_mbps"), 0, 100000) or 0, 3))
 
 
+# ---------------------------------------------------------------- programas permitidos (v3.11)
+RE_PALAVRA_VERSAO = re.compile(r"^v?\d+(?:[.\-]\d+)*$", re.I)
+
+
+def nome_base(nome):
+    """Nome do programa sem a versao: tira as palavras que sao so numero de versao (2.3.8, 2015-2022, v14, 2026).
+    Numero grudado em outra palavra fica (7-Zip, 64-bit, x64). Ex.: 'Python 3.12.10 (64-bit)' -> 'Python (64-bit)'."""
+    nome = " ".join(str(nome or "").split())
+    s = " ".join(p for p in nome.split(" ") if not RE_PALAVRA_VERSAO.match(p))
+    s = re.sub(r"\s+-(?=\s+-|\s*$)", "", s).strip(" -")
+    return s or nome
+
+
+def _programa_liberado(con, inv_id, base, fabricante):
+    r = con.execute("SELECT p.permitido, EXISTS (SELECT 1 FROM programas_pc x WHERE x.inv_id=? AND x.programa_id=p.id) "
+                    "FROM programas p WHERE p.base=? AND p.fabricante=?", (inv_id, base, fabricante)).fetchone()
+    return bool(r and (r[0] or r[1]))
+
+
+def nao_permitidos(db, inv_id=None):
+    """Programas instalados fora da lista, por PC: {inv_id: [dict(...)]}."""
+    f, a = (" AND a.inv_id=?", [inv_id]) if inv_id else ("", [])
+    res = {}
+    for r in db.q("SELECT a.inv_id, a.nome, a.versao, a.fabricante, p.id programa_id FROM pc_apps a "
+                  "JOIN programas p ON p.base=a.base AND p.fabricante=a.fabricante WHERE p.permitido=0 AND NOT EXISTS "
+                  "(SELECT 1 FROM programas_pc x WHERE x.inv_id=a.inv_id AND x.programa_id=p.id)" + f
+                  + " ORDER BY a.nome COLLATE NOCASE", a):
+        res.setdefault(r["inv_id"], []).append(r)
+    return res
+
+
+def dados_programas(db):
+    """Catalogo: cada programa (nome sem versao + fabricante) com quantos PCs tem e quantos estao sem permissao."""
+    itens = db.q(
+        "SELECT p.id, p.base, p.fabricante, p.permitido, p.primeiro_visto, p.alterado, "
+        "COUNT(DISTINCT a.inv_id) pcs, "
+        "COUNT(DISTINCT CASE WHEN p.permitido=0 AND NOT EXISTS (SELECT 1 FROM programas_pc x WHERE x.inv_id=a.inv_id "
+        "AND x.programa_id=p.id) THEN a.inv_id END) pcs_sem_permissao, "
+        "(SELECT COUNT(*) FROM programas_pc x WHERE x.programa_id=p.id) excecoes "
+        "FROM programas p LEFT JOIN pc_apps a ON p.base=a.base AND p.fabricante=a.fabricante "
+        "GROUP BY p.id ORDER BY p.permitido, p.base COLLATE NOCASE, p.fabricante COLLATE NOCASE")
+    vistos = {}
+    for r in db.q("SELECT DISTINCT p.id, a.nome, a.versao FROM programas p JOIN pc_apps a ON p.base=a.base "
+                  "AND p.fabricante=a.fabricante"):
+        v = vistos.setdefault(r["id"], (set(), set()))
+        v[0].add(r["nome"])
+        v[1].add(r["versao"])
+    for x in itens:
+        x["permitido"] = bool(x["permitido"])
+        nomes, versoes = vistos.get(x["id"], (set(), set()))
+        x["nomes"] = sorted(nomes)[:5]
+        x["versoes"] = sorted(v for v in versoes if v)[:8]
+    pcs_np = db.q("SELECT COUNT(DISTINCT a.inv_id) n FROM pc_apps a JOIN programas p ON p.base=a.base "
+                  "AND p.fabricante=a.fabricante WHERE p.permitido=0 AND NOT EXISTS (SELECT 1 FROM programas_pc x "
+                  "WHERE x.inv_id=a.inv_id AND x.programa_id=p.id)")[0]["n"]
+    return dict(itens=itens, resumo=dict(total=len(itens), permitidos=sum(1 for x in itens if x["permitido"]),
+                                         nao_permitidos=sum(1 for x in itens if not x["permitido"]),
+                                         pcs_com_nao_permitido=pcs_np))
+
+
+def permitir_programas(db, ids, permitido):
+    ids = [int(i) for i in ids or []][:5000]
+    if not ids:
+        raise ValueError("Nenhum programa escolhido.")
+    marc = ",".join("?" * len(ids))
+    nomes = db.q(f"SELECT base, fabricante FROM programas WHERE id IN ({marc}) AND permitido<>?", (*ids, int(permitido)))
+    db.x(f"UPDATE programas SET permitido=?, alterado=? WHERE id IN ({marc})", (int(permitido), agora(), *ids))
+    for n in nomes[:50]:
+        log.info("Programas: %s (%s) %s para todos os PCs", n["base"], n["fabricante"] or "sem fabricante",
+                 "PERMITIDO" if permitido else "deixou de ser permitido")
+    if len(nomes) > 50:
+        log.info("Programas: mais %d programa(s) %s", len(nomes) - 50, "permitidos" if permitido else "sem permissao")
+    return len(nomes)
+
+
+def permitir_no_pc(db, inv_id, programa_id, permitido):
+    if not db.q("SELECT 1 FROM inventario WHERE id=?", (inv_id,)):
+        raise LookupError("PC nao encontrado")
+    p = db.q("SELECT base, fabricante FROM programas WHERE id=?", (programa_id,))
+    if not p:
+        raise LookupError("Programa nao encontrado no catalogo")
+    if permitido:
+        db.x("INSERT OR IGNORE INTO programas_pc (inv_id, programa_id, criado_em) VALUES (?,?,?)",
+             (inv_id, programa_id, agora()))
+    else:
+        db.x("DELETE FROM programas_pc WHERE inv_id=? AND programa_id=?", (inv_id, programa_id))
+    log.info("Programas: %s (%s) %s no PC %s", p[0]["base"], p[0]["fabricante"] or "sem fabricante",
+             "permitido so" if permitido else "deixou de ser permitido", inv_id)
+
+
 def _diferenca_apps(antigos, novos):
     """Compara a lista guardada com a nova: instalados, removidos e atualizados (mesmo nome, outra versao)."""
     sairam = {k: v for k, v in antigos.items() if k not in novos}
@@ -1957,7 +2080,7 @@ def gravar_monitoramento(db, inv_id, m, ts=None):
         con = db.con
         try:
             con.execute("BEGIN")
-            inv = con.execute("SELECT apps_hash, mon FROM inventario WHERE id=?", (inv_id,)).fetchone()
+            inv = con.execute("SELECT apps_hash, mon, hostname FROM inventario WHERE id=?", (inv_id,)).fetchone()
             con.execute("DELETE FROM pc_volumes WHERE inv_id=?", (inv_id,))
             for v in m["volumes"]:
                 usado = round(v["total_gb"] - v["livre_gb"], 2)
@@ -1996,16 +2119,25 @@ def gravar_monitoramento(db, inv_id, m, ts=None):
                 for k in sairam:
                     con.execute("DELETE FROM pc_apps WHERE inv_id=? AND chave=?", (inv_id, k))
                 for a in novos.values():
+                    base = nome_base(a["nome"])
                     con.execute("INSERT INTO pc_apps (inv_id, chave, nome, versao, fabricante, instalado_em, escopo, "
-                                "visto_desde) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (inv_id, chave) DO UPDATE SET "
+                                "visto_desde, base) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT (inv_id, chave) DO UPDATE SET "
                                 "nome=excluded.nome, fabricante=excluded.fabricante, "
-                                "instalado_em=excluded.instalado_em, escopo=excluded.escopo",
+                                "instalado_em=excluded.instalado_em, escopo=excluded.escopo, base=excluded.base",
                                 (inv_id, a["chave"], a["nome"], a["versao"], a["fabricante"], a["instalado_em"],
-                                 a["escopo"], ts))
+                                 a["escopo"], ts, base))
+                    # v3.11: programa nunca visto entra no catalogo como NAO permitido
+                    con.execute("INSERT OR IGNORE INTO programas (base, fabricante, primeiro_visto) VALUES (?,?,?)",
+                                (base, a["fabricante"], ts))
                 if antigos:  # a primeira lista de cada PC e a base: nao vira centenas de "instalado"
                     for tipo, nome, va, vn, fab in eventos:
+                        np_ = tipo == "instalado" and not _programa_liberado(con, inv_id, nome_base(nome), fab)
                         con.execute("INSERT INTO pc_apps_eventos (inv_id, ts, tipo, nome, versao_antes, versao, "
-                                    "fabricante) VALUES (?,?,?,?,?,?,?)", (inv_id, ts, tipo, nome, va, vn, fab))
+                                    "fabricante, nao_permitido) VALUES (?,?,?,?,?,?,?,?)",
+                                    (inv_id, ts, tipo, nome, va, vn, fab, int(np_)))
+                        if np_:
+                            log.warning("PROGRAMA NAO PERMITIDO instalado em %s: %s %s (%s)",
+                                        inv["hostname"] if inv else inv_id, nome, vn, fab or "sem fabricante")
                 con.execute("UPDATE inventario SET apps_hash=? WHERE id=?", (m["apps_hash"], inv_id))
                 apps_qtd = len(novos)
             elif m["apps_hash"] and inv is not None and m["apps_hash"] != inv["apps_hash"]:
@@ -2302,9 +2434,13 @@ def dados_saude(db, cfg):
     itens = [_item_saude(r, vols.get(r["id"], []), media1h, cfg, agora_dt) for r in _linhas_saude(db)]
     rede = rede_resumo(db)
     parados = servicos_parados(db)
+    np_ = nao_permitidos(db)
     for x in itens:
         x["rede"] = rede.get(x["id"])
         x["servicos_parados"] = parados.get(x["id"], [])
+        lst = np_.get(x["id"], [])
+        x["nao_permitidos"] = len(lst)
+        x["nao_permitidos_nomes"] = [p["nome"] for p in lst[:8]]
     itens.sort(key=lambda x: (-NIVEIS[x["nivel"]], -max((v["pct"] for v in x["volumes"]), default=0),
                               (x["hostname"] or "").lower()))
     todos_vols = [v for x in itens for v in x["volumes"]]
@@ -2317,11 +2453,13 @@ def dados_saude(db, cfg):
         processos=sum(1 for x in itens if any(p["excessivo"] for p in x["processos"])),
         sem_dados=sum(1 for x in itens if x["nivel"] == "sem_dados"),
         servicos=sum(1 for x in itens if x["servicos_parados"]),
+        nao_permitidos=sum(1 for x in itens if x["nao_permitidos"]),
         total_gb=round(sum(v["total_gb"] for v in todos_vols), 1),
         livre_gb=round(sum(v["livre_gb"] for v in todos_vols), 1))
     resumo["precisam_atencao"] = sum(1 for x in itens if x["nivel"] in ("critico", "atencao"))
     semana = (agora_dt - timedelta(days=7)).strftime(FMT)
-    eventos = db.q("SELECT e.ts, e.tipo, e.nome, e.versao_antes, e.versao, e.inv_id, i.hostname FROM pc_apps_eventos e "
+    eventos = db.q("SELECT e.ts, e.tipo, e.nome, e.versao_antes, e.versao, e.nao_permitido, e.inv_id, i.hostname "
+                   "FROM pc_apps_eventos e "
                    "JOIN inventario i ON i.id=e.inv_id WHERE e.ts >= ? ORDER BY e.ts DESC, e.id DESC LIMIT 200",
                    (semana,))
     return dict(itens=itens, resumo=resumo, limites=_limites(cfg), eventos_apps=eventos)
@@ -2386,9 +2524,14 @@ def dados_saude_pc(db, cfg, inv_id, qs):
                      rx_media=_mbps(r["rx_mb"], r["seg"]), tx_media=_mbps(r["tx_mb"], r["seg"]), rx_pico=r["rx_pico"],
                      tx_pico=r["tx_pico"]) for r in db.q(
         "SELECT * FROM pc_rede_dia WHERE inv_id=? AND dia >= ? ORDER BY dia", (inv_id, ini))]
-    apps = db.q("SELECT nome, versao, fabricante, instalado_em, escopo, visto_desde FROM pc_apps WHERE inv_id=? "
-                "ORDER BY nome COLLATE NOCASE", (inv_id,))
-    eventos = db.q("SELECT ts, tipo, nome, versao_antes, versao, fabricante FROM pc_apps_eventos WHERE inv_id=? "
+    apps = db.q("SELECT a.nome, a.versao, a.fabricante, a.instalado_em, a.escopo, a.visto_desde, p.id programa_id, "
+                "COALESCE(p.permitido, 0) geral, EXISTS (SELECT 1 FROM programas_pc x WHERE x.inv_id=a.inv_id "
+                "AND x.programa_id=p.id) so_neste FROM pc_apps a LEFT JOIN programas p ON p.base=a.base "
+                "AND p.fabricante=a.fabricante WHERE a.inv_id=? ORDER BY a.nome COLLATE NOCASE", (inv_id,))
+    for a in apps:
+        a["geral"], a["so_neste"] = bool(a["geral"]), bool(a["so_neste"])
+        a["permitido"] = a["geral"] or a["so_neste"]
+    eventos = db.q("SELECT ts, tipo, nome, versao_antes, versao, fabricante, nao_permitido FROM pc_apps_eventos WHERE inv_id=? "
                    "ORDER BY ts DESC, id DESC LIMIT 500", (inv_id,))
     dados = json.loads(linhas[0]["dados"])
     it.update(rede_serie=rede_serie, rede_dia=rede_dia,
@@ -2431,14 +2574,16 @@ def dados_auditoria(db, qs):
                + " ORDER BY a.ts DESC, a.id DESC LIMIT 20000")
         itens += db.q(sql, [ini] + a_pc + ([cat] if cat else []))
     if cat in ("", "programas"):
-        sql = ("SELECT e.id, e.ts, e.inv_id, e.tipo, e.nome, e.versao_antes, e.versao, i.hostname, f.nome filial "
+        sql = ("SELECT e.id, e.ts, e.inv_id, e.tipo, e.nome, e.versao_antes, e.versao, e.nao_permitido, i.hostname, "
+               "f.nome filial "
                "FROM pc_apps_eventos e" + base.format(t="e") + f_pc.format(t="e") + " ORDER BY e.ts DESC, e.id DESC LIMIT 20000")
         for r in db.q(sql, [ini] + a_pc):
             nome = r["nome"]
             antes = f"{nome} {r['versao_antes']}".strip() if r["tipo"] != "instalado" else ""
             depois = f"{nome} {r['versao']}".strip() if r["tipo"] != "removido" else ""
             itens.append(dict(id=-r["id"], ts=r["ts"], inv_id=r["inv_id"], categoria="programas",
-                              campo=TIPOS_PROGRAMA.get(r["tipo"], r["tipo"]), antes=antes, depois=depois,
+                              campo="Programa NAO PERMITIDO instalado" if r["nao_permitido"]
+                              else TIPOS_PROGRAMA.get(r["tipo"], r["tipo"]), antes=antes, depois=depois,
                               hostname=r["hostname"], filial=r["filial"]))
     if q:
         itens = [x for x in itens if q in " ".join(str(x.get(k) or "") for k in

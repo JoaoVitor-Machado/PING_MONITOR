@@ -1,4 +1,4 @@
-MONITOR DE FILIAIS v3.10 (03/12/2026)
+MONITOR DE FILIAIS v3.11 (04/12/2026)
 ====================================
 
 O que faz
@@ -372,6 +372,45 @@ agente nao aparece mais como "usuario".
     do usuario (painel)"). Troca de login no Windows aparece como "Login do
     Windows" (registros antigos mantem o rotulo "Usuario logado").
 
+PROGRAMAS PERMITIDOS (v3.11)
+----------------------------
+Lista de programas permitidos, montada sozinha com o que os agentes
+encontram. Programa fora da lista aparece como "nao permitido".
+  - Catalogo: cada programa achado em algum PC vira um item com o nome SEM
+    a versao + o fabricante. Versao nao importa: Chrome 120 e Chrome 121
+    sao o mesmo item. Mesmo nome com outro fabricante e outro item.
+  - Regra do nome: saem as palavras que sao so numero de versao (2.3.8,
+    v14, 2015-2022, 2026); numero grudado em palavra fica (7-Zip, 64-bit,
+    x64). Ex.: "Arduino IDE 2.3.8" -> "Arduino IDE"; "WinRAR 6.02 (64-bit)"
+    -> "WinRAR (64-bit)".
+  - Todo programa entra como NAO permitido, inclusive os que ja estavam
+    instalados quando a v3.11 foi ligada. Para liberar de uma vez:
+    Cadastro > "Programas: lista de permitidos" > "Permitir os N listados".
+  - Cadastro > Programas: filtros Nao permitidos / Permitidos / Todos,
+    busca (programa, fabricante, versao), botao Permitir ou Retirar a
+    permissao em cada linha e o botao em lote para os listados (pede
+    confirmacao). Mostra ate 500 linhas; use a busca para achar o resto.
+  - Excecao por PC: Saude dos PCs > clicar no PC > Programas instalados >
+    coluna Permissao. "Permitir" libera para todos os PCs; "So neste PC"
+    libera so ali ("permitido neste PC"; o X tira a excecao). A caixa
+    "so os nao permitidos" filtra a tabela.
+  - Avisos (sem som):
+      etiqueta "programa nao permitido (N)" e filtro "Programa nao
+      permitido" na Saude dos PCs;
+      contador "PCs com programa nao permitido" na Visao geral (clique
+      abre a Saude ja filtrada);
+      instalacao NOVA de programa nao permitido: Auditoria (categoria
+      programas, "Programa NAO PERMITIDO instalado"), etiqueta "nao
+      permitido" no historico de programas do PC e linha no monitor.log
+      ("PROGRAMA NAO PERMITIDO instalado em PC: programa versao
+      (fabricante)").
+  - Programa que ja estava no PC (e a primeira lista de cada PC, que e a
+    base) mostra a etiqueta, mas nao vira registro na Auditoria nem no log.
+    Versao nova de programa permitido nao gera aviso.
+  - Permitir depois nao apaga o que ja foi para a Auditoria.
+  - Remover um PC do inventario apaga as excecoes dele; o catalogo fica.
+  - Nao muda nada no agente: nao precisa rodar o .bat de novo.
+
 Cadastro em lote (Cadastro > filial > "Adicionar varios de uma vez")
   Uma linha por dispositivo:  IP;tipo;nome   (nome opcional)
       172.168.64.1;Roteador principal
@@ -434,6 +473,9 @@ Arquivos
                          e resultado, fica)
   (no monitor.db, v3.9) inventario.nome_usuario (nome digitado no painel)
   (no monitor.db, v3.10) servidor_quedas (quedas do proprio servidor, fica)
+  (no monitor.db, v3.11) programas (catalogo e permissao, fica),
+                         programas_pc (excecoes por PC), pc_apps.base,
+                         pc_apps_eventos.nao_permitido
   agente_certificado.pem / agente_chave.pem
                          certificado HTTPS dos agentes (criado sozinho; se
                          apagar, um novo e gerado e os PCs param de enviar

@@ -24,7 +24,7 @@ Uso:
     pythonw monitor_ping.py                 (segundo plano, abre o navegador)
     python  monitor_ping.py --sem-navegador (com console, para ver o log)
 """
-VERSAO = "3.11"
+VERSAO = "3.12"
 
 import argparse
 import base64
@@ -110,6 +110,10 @@ CREATE_NO_WINDOW = 0x08000000
 FMT = "%Y-%m-%d %H:%M:%S"
 CAMPOS_FILIAL = ("nome", "operadora", "circuito", "velocidade", "contato", "obs")
 TIPO_PRINCIPAL = "Roteador principal"
+# v3.12: lista padrao de tipos (tabela tipos_dispositivo). PC (agente) e Roteador principal nao podem sair.
+TIPOS_PADRAO = ("Roteador principal", "Link backup", "Firewall", "Switch", "Servidor", "PC", "Impressora",
+                "Camera / DVR", "Access point (Wi-Fi)", "Telefone IP", "Relogio de ponto", "Outro")
+TIPOS_TRAVADOS = ("roteador principal", "pc")
 BALDES = (30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 21600, 43200)
 
 
@@ -349,7 +353,7 @@ class Banco:
             self.con.execute("CREATE INDEX IF NOT EXISTS ix_hosts_filial ON hosts(filial_id)")
             # v3.2 -> v3.3: ultima foto do monitoramento (memoria, processos) e impressao da lista de programas
             col_i = {r[1] for r in self.con.execute("PRAGMA table_info(inventario)")}
-            # v3.9: nome_usuario = nome digitado no painel; o envio do agente nunca grava nesta coluna
+            # v3.9: nome_usuario = nome do usuario (desde a v3.12 gravado pelo Chamados TI); o agente nunca grava aqui
             for c, t in (("mon", "TEXT"), ("mon_ts", "TEXT"), ("apps_hash", "TEXT NOT NULL DEFAULT ''"),
                          ("nome_usuario", "TEXT NOT NULL DEFAULT ''")):
                 if c not in col_i:
@@ -370,6 +374,19 @@ class Banco:
                                  (nome_base(r["nome"]), r["inv_id"], r["chave"]))
             self.con.execute("INSERT OR IGNORE INTO programas (base, fabricante, primeiro_visto) "
                              "SELECT base, fabricante, MIN(visto_desde) FROM pc_apps GROUP BY base, fabricante")
+            # v3.12: lista travada de tipos de dispositivo. Primeira vez: a lista padrao. Sempre: tipo em uso que
+            # nao esta na lista (digitado a mao antes da v3.12) entra nela; o dispositivo nao muda.
+            self.con.execute("CREATE TABLE IF NOT EXISTS tipos_dispositivo (nome TEXT PRIMARY KEY COLLATE NOCASE, "
+                             "ordem INTEGER NOT NULL, criado_em TEXT NOT NULL)")
+            if not self.con.execute("SELECT 1 FROM tipos_dispositivo LIMIT 1").fetchone():
+                for i, tp in enumerate(TIPOS_PADRAO):
+                    self.con.execute("INSERT OR IGNORE INTO tipos_dispositivo VALUES (?,?,?)", (tp, i, agora()))
+            for r in self.con.execute("SELECT DISTINCT TRIM(tipo) t FROM hosts WHERE TRIM(tipo) <> '' "
+                                      "ORDER BY 1").fetchall():
+                if not self.con.execute("SELECT 1 FROM tipos_dispositivo WHERE nome=?", (r["t"],)).fetchone():
+                    self.con.execute("INSERT INTO tipos_dispositivo VALUES (?, (SELECT COALESCE(MAX(ordem), 0) + 1 "
+                                     "FROM tipos_dispositivo), ?)", (r["t"], agora()))
+                    log.info("Tipos: '%s' (ja usado em dispositivo) entrou na lista", r["t"])
             # v3 -> v3.1: localizacao da filial (CEP, endereco, coordenadas para o mapa)
             col_f = {r[1] for r in self.con.execute("PRAGMA table_info(filiais)")}
             for c, t in (("cep", "TEXT NOT NULL DEFAULT ''"), ("local", "TEXT NOT NULL DEFAULT ''"),
@@ -957,14 +974,20 @@ def ler_matriz(db: Banco):
         return None
 
 
-def validar_dispositivo(dados, parcial=False):
+def validar_dispositivo(dados, parcial=False, tipos=None):
+    """tipos = {nome minusculo: nome} (mapa_tipos). Com tipos, so aceita tipo da lista (v3.12)."""
     d = {}
     if "endereco" in dados or not parcial:
         d["endereco"] = str(dados.get("endereco", "")).strip()
         if not RE_ENDERECO.match(d["endereco"]):
             raise ValueError(f"Endereco invalido: '{d['endereco']}'. Use IP (10.0.0.1) ou nome (impressora.local).")
     if "tipo" in dados or not parcial:
-        d["tipo"] = str(dados.get("tipo", "")).strip()[:60] or "Outro"
+        tp = " ".join(str(dados.get("tipo", "")).split())[:60] or "Outro"
+        if tipos is not None:
+            if tp.lower() not in tipos:
+                raise ValueError(f"Tipo '{tp}' nao esta na lista de tipos (Cadastro > Tipos de dispositivo).")
+            tp = tipos[tp.lower()]
+        d["tipo"] = tp
     if "nome" in dados or not parcial:
         d["nome"] = str(dados.get("nome", "")).strip()[:120]
     for k in ("principal", "alarme"):
@@ -993,7 +1016,7 @@ def gravar_dispositivo(db: Banco, fid: int, d: dict, hid: int = None):
     return hid
 
 
-def ler_lote(texto: str):
+def ler_lote(texto: str, tipos=None):
     """Linhas 'IP;tipo;nome' (tambem aceita TAB ou virgula). '#' = comentario."""
     itens, erros = [], []
     for n, linha in enumerate(texto.splitlines(), 1):
@@ -1004,7 +1027,7 @@ def ler_lote(texto: str):
         partes = [p.strip() for p in linha.split(sep)]
         try:
             d = validar_dispositivo({"endereco": partes[0], "tipo": partes[1] if len(partes) > 1 else "",
-                                     "nome": sep.join(partes[2:]) if len(partes) > 2 else ""})
+                                     "nome": sep.join(partes[2:]) if len(partes) > 2 else ""}, tipos=tipos)
             itens.append((n, d))
         except ValueError as ex:
             erros.append(dict(linha=n, erro=str(ex)))
@@ -1105,7 +1128,7 @@ def criar_handler(app: App):
                 return self._json(d)
             if p == ["api", "saude"]:
                 return self._json(dados_saude(app.db, app.cfg))
-            if p == ["api", "programas"]:
+            if p == ["api", "programas", "catalogo"]:  # v3.11.1: /api/programas?q= e o "Procurar programa"
                 return self._json(dados_programas(app.db))
             if p == ["api", "servicos"]:
                 d = dados_servicos(app.db)
@@ -1122,6 +1145,14 @@ def criar_handler(app: App):
                 return self._json(buscar_programas(app.db, (qs.get("q") or [""])[0]))
             if p == ["api", "auditoria"]:
                 return self._json(dados_auditoria(app.db, qs))
+            if p == ["api", "tipos"]:   # v3.12
+                return self._json({"itens": tipos_dispositivo(app.db)})
+            if p == ["api", "equipamentos"]:   # v3.12: inventario geral
+                return self._json(dados_equipamentos(app.db))
+            if u.path == "/equipamentos.csv":
+                itens = filtrar_equipamentos(dados_equipamentos(app.db)["itens"], qs)
+                return self._resp(200, csv_equipamentos(itens), "text/csv; charset=utf-8",
+                                  {"Content-Disposition": f'attachment; filename="inventario_geral_{date.today()}.csv"'})
             if u.path == "/auditoria.csv":
                 return self._resp(200, csv_auditoria(dados_auditoria(app.db, qs)), "text/csv; charset=utf-8",
                                   {"Content-Disposition": f'attachment; filename="auditoria_pcs_{date.today()}.csv"'})
@@ -1205,6 +1236,13 @@ def criar_handler(app: App):
                     app.db.x("INSERT INTO servicos_lista (inv_id, nome, criado_em) VALUES (?,?,?)", (iid, nome, agora()))
                     log.info("Servicos: %s incluido na lista (%s)", nome, f"PC {iid}" if iid else "todos os PCs")
                     return self._json({"ok": True})
+                if p == ["api", "tipos"]:   # v3.12: adicionar tipo na lista
+                    return self._json({"nome": adicionar_tipo(app.db, dados.get("nome"))})
+                if p == ["api", "tipos", "excluir"]:
+                    try:
+                        return self._json({"nome": excluir_tipo(app.db, dados.get("nome"))})
+                    except LookupError as ex:
+                        return self._json({"erro": str(ex)}, 404)
                 if p == ["api", "programas", "permitir"]:   # catalogo: vale para todos os PCs
                     n = permitir_programas(app.db, dados.get("ids"), bool(dados.get("permitido")))
                     return self._json({"ok": True, "alterados": n})
@@ -1231,13 +1269,10 @@ def criar_handler(app: App):
                         return self._json({"erro": str(ex)}, 404)
                     return self._json({"ok": True, "id": cid})
                 if len(p) == 4 and p[:2] == ["api", "inventario"] and p[3] == "nome":
-                    nome = validar_nome_usuario(dados.get("nome"))
-                    antes = gravar_nome_usuario(app.db, self._id(p[2]), nome)
-                    if antes is None:
-                        return self._json({"erro": "PC nao encontrado"}, 404)
-                    if antes != nome:
-                        log.info("Inventario: nome do usuario do PC %s: '%s' -> '%s'", p[2], antes, nome)
-                    return self._json({"ok": True, "nome": nome})
+                    # v3.12: o nome do usuario vem do programa de Chamados (ele grava inventario.nome_usuario
+                    # direto no monitor.db); o Monitor nao altera mais esse campo.
+                    return self._json({"erro": "O nome do usuario vem do programa de Chamados (ficha do "
+                                               "equipamento); o Monitor nao altera."}, 403)
                 if len(p) == 4 and p[:2] == ["api", "inventario"] and p[3] == "desinstalar":
                     r = app.db.q("SELECT instalacao, hostname FROM inventario WHERE id=?", (self._id(p[2]),))
                     if not r:
@@ -1259,7 +1294,7 @@ def criar_handler(app: App):
                     fid = int(dados.get("filial_id") or 0)
                     if not app.db.q("SELECT 1 FROM filiais WHERE id=?", (fid,)):
                         return self._json({"erro": "filial nao encontrada"}, 404)
-                    d = validar_dispositivo(dados)
+                    d = validar_dispositivo(dados, tipos=mapa_tipos(app.db))
                     try:
                         hid = gravar_dispositivo(app.db, fid, d)
                     except sqlite3.IntegrityError:
@@ -1271,7 +1306,7 @@ def criar_handler(app: App):
                     fid = int(dados.get("filial_id") or 0)
                     if not app.db.q("SELECT 1 FROM filiais WHERE id=?", (fid,)):
                         return self._json({"erro": "filial nao encontrada"}, 404)
-                    itens, erros = ler_lote(str(dados.get("texto", "")))
+                    itens, erros = ler_lote(str(dados.get("texto", "")), mapa_tipos(app.db))
                     tem_principal = bool(app.db.q("SELECT 1 FROM hosts WHERE filial_id=? AND principal=1", (fid,)))
                     criados = 0
                     for n, d in itens:
@@ -1292,7 +1327,7 @@ def criar_handler(app: App):
                     h = app.db.q("SELECT filial_id FROM hosts WHERE id=?", (hid,))
                     if not h:
                         return self._json({"erro": "dispositivo nao encontrado"}, 404)
-                    d = validar_dispositivo(dados, parcial=True)
+                    d = validar_dispositivo(dados, parcial=True, tipos=mapa_tipos(app.db))
                     if d:
                         try:
                             gravar_dispositivo(app.db, h[0]["filial_id"], d, hid)
@@ -1708,42 +1743,12 @@ def vincular_gateway(db, gw, fid):
     return n
 
 
-# ---------------------------------------------------------------- nome do usuario (v3.9, digitado no painel)
+# ---------------------------------------------------------------- nome do usuario (v3.9; desde a v3.12 gravado pelo Chamados TI)
 SEM_NOME = "Sem nome (pendente)"
 
 
 def nome_usuario_txt(r):
     return (r.get("nome_usuario") or "").strip() or SEM_NOME
-
-
-def validar_nome_usuario(v):
-    nome = re.sub(r"\s+", " ", str(v or "")).strip()
-    if len(nome) > 80:
-        raise ValueError("Nome do usuario com mais de 80 caracteres.")
-    if any(ord(c) < 32 for c in nome):
-        raise ValueError("Nome do usuario com caractere invalido.")
-    return nome
-
-
-def gravar_nome_usuario(db, inv_id, nome):
-    """Grava o nome digitado no painel. Muda so esta coluna (o agente nao mexe nela). Devolve o nome anterior."""
-    with db.lock:
-        con = db.con
-        try:
-            con.execute("BEGIN")
-            r = con.execute("SELECT nome_usuario FROM inventario WHERE id=?", (inv_id,)).fetchone()
-            if r is None:
-                con.execute("ROLLBACK")
-                return None
-            if r[0] != nome:
-                con.execute("UPDATE inventario SET nome_usuario=? WHERE id=?", (nome, inv_id))
-                con.execute("INSERT INTO pc_auditoria (inv_id, ts, categoria, campo, antes, depois) VALUES (?,?,?,?,?,?)",
-                            (inv_id, agora(), "identificacao", "Nome do usuario (painel)", r[0], nome))
-            con.execute("COMMIT")
-            return r[0]
-        except Exception:
-            con.execute("ROLLBACK")
-            raise
 
 
 def dados_inventario(db, qs):
@@ -1792,6 +1797,103 @@ def csv_inventario(inv):
                     r["primeiro_envio"], r["ultimo_envio"], x.get("agente_versao"), x.get("anydesk") or "",
                     r["usuario"]])
     return ("﻿" + buf.getvalue()).encode("utf-8")
+
+# ================================================================ TIPOS E INVENTARIO GERAL (v3.12)
+def mapa_tipos(db):
+    return {r["nome"].lower(): r["nome"] for r in db.q("SELECT nome FROM tipos_dispositivo")}
+
+
+def tipos_dispositivo(db):
+    uso = {}
+    for r in db.q("SELECT TRIM(tipo) t, COUNT(*) n FROM hosts GROUP BY TRIM(tipo) COLLATE NOCASE"):
+        k = (r["t"] or "Outro").lower()
+        uso[k] = uso.get(k, 0) + r["n"]
+    return [dict(nome=r["nome"], ordem=r["ordem"], dispositivos=uso.get(r["nome"].lower(), 0),
+                 travado=r["nome"].lower() in TIPOS_TRAVADOS)
+            for r in db.q("SELECT nome, ordem FROM tipos_dispositivo ORDER BY ordem, nome COLLATE NOCASE")]
+
+
+def adicionar_tipo(db, nome):
+    nome = " ".join(str(nome or "").split())[:60]
+    if not nome:
+        raise ValueError("Informe o nome do tipo.")
+    if nome.lower() in mapa_tipos(db):
+        raise ValueError(f"O tipo '{nome}' ja esta na lista.")
+    db.x("INSERT INTO tipos_dispositivo VALUES (?, (SELECT COALESCE(MAX(ordem), 0) + 1 FROM tipos_dispositivo), ?)",
+         (nome, agora()))
+    log.info("Tipos: '%s' adicionado", nome)
+    return nome
+
+
+def excluir_tipo(db, nome):
+    nome = " ".join(str(nome or "").split())
+    t = next((x for x in tipos_dispositivo(db) if x["nome"].lower() == nome.lower()), None)
+    if not t:
+        raise LookupError(f"Tipo '{nome}' nao esta na lista.")
+    if t["travado"]:
+        raise ValueError(f"'{t['nome']}' nao pode sair da lista (usado pelo agente ou pelo roteador da filial).")
+    if t["dispositivos"]:
+        raise ValueError(f"'{t['nome']}' esta em uso por {t['dispositivos']} dispositivo(s): troque o tipo deles antes.")
+    db.x("DELETE FROM tipos_dispositivo WHERE nome=?", (t["nome"],))
+    log.info("Tipos: '%s' excluido", t["nome"])
+    return t["nome"]
+
+
+def dados_equipamentos(db):
+    """Inventario geral: cada dispositivo cadastrado nas filiais + PCs do agente sem filial. O PC do agente ja e o
+    dispositivo tipo PC da filial (inventario.host_id): aparece uma vez so, com os dados do agente."""
+    tipos = mapa_tipos(db)
+    invs = {}
+    for r in db.q("SELECT id, host_id, hostname, nome_usuario, ip, dados, ultimo_envio FROM inventario ORDER BY id"):
+        invs.setdefault(r["host_id"], []).append(r)
+    itens = []
+
+    def item(h, i):
+        x = json.loads(i["dados"]) if i else {}
+        tp = (h["tipo"] if h else "") or ("PC" if i and not h else "Outro")
+        return dict(chave=("h%d" % h["id"]) if h else "i%d" % i["id"], host_id=h["id"] if h else None,
+                    inv_id=i["id"] if i else None, tipo=tipos.get(tp.strip().lower(), tp.strip()),
+                    nome=(h["nome"] if h else "") or (i["hostname"] if i else ""), hostname=i["hostname"] if i else "",
+                    nome_usuario=i["nome_usuario"] if i else "", endereco=h["endereco"] if h else i["ip"],
+                    status=((h["status"] if h["ativo"] else "PAUSADO") if h else None),
+                    ultimo_ping=h["ultimo_ping"] if h else None, principal=bool(h["principal"]) if h else False,
+                    origem="agente" if i else "cadastro", filial_id=h["filial_id"] if h else None,
+                    filial=h["filial"] if h else None, fabricante=x.get("fabricante") or "",
+                    modelo=x.get("modelo") or "", serie=x.get("serie") or "", ultimo_envio=i["ultimo_envio"] if i else None)
+
+    for h in db.q("SELECT h.id, h.tipo, h.nome, h.endereco, h.status, h.ativo, h.ultimo_ping, h.principal, h.origem, "
+                  "h.filial_id, f.nome filial FROM hosts h LEFT JOIN filiais f ON f.id=h.filial_id"):
+        lst = invs.get(h["id"]) or []
+        itens.append(item(h, lst.pop(0) if lst else None))
+    for chave, lst in invs.items():   # PC do agente sem filial (gateway sem filial) ou sobra de vinculo
+        for i in lst:
+            itens.append(item(None, i))
+    ordem = {r["nome"].lower(): r["ordem"] for r in db.q("SELECT nome, ordem FROM tipos_dispositivo")}
+    itens.sort(key=lambda x: (x["filial"] is None, (x["filial"] or "").lower(), ordem.get(x["tipo"].lower(), 999),
+                              (x["nome"] or x["endereco"] or "").lower()))
+    filiais = db.q("SELECT id, nome FROM filiais ORDER BY nome COLLATE NOCASE")
+    return dict(itens=itens, tipos=tipos_dispositivo(db), filiais=filiais)
+
+
+def filtrar_equipamentos(itens, qs):
+    tp = ((qs.get("tipo") or [""])[0]).strip().lower()
+    fl = ((qs.get("filial") or [""])[0]).strip()
+    return [x for x in itens if (not tp or tp == "todos" or x["tipo"].lower() == tp)
+            and (not fl or (fl == "sem" and x["filial_id"] is None) or str(x["filial_id"]) == fl)]
+
+
+def csv_equipamentos(itens):
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(["Filial", "Tipo", "Nome", "IP / endereco", "Status do ping", "Origem", "Usuario", "Fabricante",
+                "Modelo", "Serie", "Ultimo ping", "Ultimo envio do agente"])
+    for x in itens:
+        w.writerow([x["filial"] or "(sem filial)", x["tipo"], x["nome"], x["endereco"], x["status"] or "",
+                    "agente" if x["origem"] == "agente" else "cadastro",
+                    nome_usuario_txt(x) if x["inv_id"] else "", x["fabricante"], x["modelo"], x["serie"],
+                    x["ultimo_ping"] or "", x["ultimo_envio"] or ""])
+    return ("\ufeff" + buf.getvalue()).encode("utf-8")
+
 
 
 def chave_agente(db, nova=False):

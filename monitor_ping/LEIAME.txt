@@ -1,4 +1,4 @@
-MONITOR DE FILIAIS v3.11 (04/12/2026)
+MONITOR DE FILIAIS v3.12 (04/12/2026)
 ====================================
 
 O que faz
@@ -349,17 +349,18 @@ Reiniciar um servico pelo painel
 
 NOME DO USUARIO DO PC (v3.9)
 ----------------------------
-Nome de quem usa o PC, digitado pela TI no painel. E a identificacao do
-usuario em todas as telas e relatorios; o login do Windows coletado pelo
-agente nao aparece mais como "usuario".
-  - Onde preencher: Inventario > clicar no PC > "Nome do usuario" > Salvar
-    (ou Enter). Ate 80 caracteres; espacos repetidos sao juntados. Campo
-    vazio + Salvar apaga o nome.
+Nome de quem usa o PC. E a identificacao do usuario em todas as telas e
+relatorios; o login do Windows coletado pelo agente nao aparece mais como
+"usuario".
+  - DESDE A v3.12 o nome vem do programa de Chamados TI: ele grava o nome
+    direto no monitor.db (ficha do equipamento ligada ao funcionario). O
+    painel do Monitor so mostra o nome; nao tem mais campo para editar, e
+    a rota antiga de gravar responde "vem do programa de Chamados".
   - O agente nunca grava, troca nem apaga esse nome: os envios so mudam o
     login do Windows. O nome fica no monitor.db e continua depois de
     reiniciar o monitor, atualizar o programa ou o agente.
-  - PC sem nome: "Sem nome" com a etiqueta laranja "Pendente". A etiqueta
-    some sozinha quando o nome e salvo. No Inventario o filtro "Sem nome
+  - PC sem nome: "Sem nome" com a etiqueta laranja "Pendente" (ligar o PC
+    a pessoa no Chamados). A etiqueta some sozinha quando o nome chega. No Inventario o filtro "Sem nome
     (pendente)" lista os que faltam.
   - Onde aparece: Inventario (coluna Usuario, busca e filtro), Saude dos PCs
     (lista, busca e tela do PC), etiqueta "agente" do PC na tela da filial,
@@ -369,7 +370,7 @@ agente nao aparece mais como "usuario".
     no detalhe do PC ("Login do Windows (coletado pelo agente)") e na
     ultima coluna do CSV do Inventario ("Login do Windows (agente)").
   - Cada mudanca do nome vai para a Auditoria (identificacao, campo "Nome
-    do usuario (painel)"). Troca de login no Windows aparece como "Login do
+    do usuario (Chamados)"; ate a v3.11, "Nome do usuario (painel)"). Troca de login no Windows aparece como "Login do
     Windows" (registros antigos mantem o rotulo "Usuario logado").
 
 PROGRAMAS PERMITIDOS (v3.11)
@@ -410,6 +411,40 @@ encontram. Programa fora da lista aparece como "nao permitido".
   - Permitir depois nao apaga o que ja foi para a Auditoria.
   - Remover um PC do inventario apaga as excecoes dele; o catalogo fica.
   - Nao muda nada no agente: nao precisa rodar o .bat de novo.
+  - v3.11.1: a v3.11 quebrou o "Procurar programa" da Saude dos PCs (a
+    lista de permitidos usava o mesmo endereco). Corrigido.
+
+INVENTARIO GERAL E TIPOS DE DISPOSITIVO (v3.12)
+-----------------------------------------------
+A aba Inventario mostra tudo o que esta cadastrado: os dispositivos das
+filiais (roteador, impressora, switch...) e os PCs do agente, separados por
+filial. Nao existe cadastro novo: o PC do agente ja e o dispositivo tipo PC
+da filial e aparece uma vez so, com os dados do agente.
+  - Filtros: Todos + um por tipo da lista (com a quantidade; tipo sem
+    nenhum equipamento nao aparece) e a filial (uma, todas ou "Sem filial",
+    que sao os PCs cujo gateway ainda nao tem filial).
+  - Filtro PC: abre a tabela de PCs do agente de antes (com os filtros,
+    o detalhe e o Excel dela) e, embaixo, "PCs cadastrados sem agente".
+  - Os outros filtros: tabela agrupada por filial com status do ping,
+    tipo, nome, IP, usuario, fabricante/modelo e serie (estes so do agente).
+    Clicar no nome de um PC do agente abre ele no filtro PC.
+  - Excel (CSV): exporta o que esta filtrado (tipo + filial).
+Tipos de dispositivo (Cadastro > Tipos de dispositivo): lista travada.
+  - No cadastro de dispositivo o Tipo e uma lista: so se escolhe dela. O
+    cadastro em lote recusa a linha com tipo fora da lista (as outras
+    entram); linha sem tipo continua virando "Outro".
+  - Lista inicial: Roteador principal, Link backup, Firewall, Switch,
+    Servidor, PC, Impressora, Camera / DVR, Access point (Wi-Fi), Telefone
+    IP, Relogio de ponto, Outro.
+  - "+ Adicionar tipo" cria um tipo novo (ex. Nobreak). Excluir so funciona
+    em tipo sem nenhum dispositivo; PC (agente) e Roteador principal sao
+    fixos.
+  - Tipo digitado a mao antes da v3.12 que nao estava na lista entra nela
+    sozinho ao ligar; o dispositivo nao muda. Para tirar: troque o tipo no
+    Editar do dispositivo e exclua o tipo, que ficou sem uso.
+  - Painel novo com o servidor ainda antigo: a aba Inventario e o cartao
+    de tipos avisam "o monitor ainda roda a versao antiga" (falta o
+    Encerrar monitor) em vez de derrubar a tela.
 
 Cadastro em lote (Cadastro > filial > "Adicionar varios de uma vez")
   Uma linha por dispositivo:  IP;tipo;nome   (nome opcional)
@@ -417,7 +452,7 @@ Cadastro em lote (Cadastro > filial > "Adicionar varios de uma vez")
       172.168.64.10;Servidor;Protheus
       172.168.64.20;Impressora;Expedicao
   Tambem aceita colar do Excel (3 colunas). Linhas com erro sao listadas e
-  as outras entram.
+  as outras entram. O tipo tem de estar na lista de tipos (v3.12).
 
 INSTALACAO NO SERVIDOR
 ----------------------
@@ -476,6 +511,7 @@ Arquivos
   (no monitor.db, v3.11) programas (catalogo e permissao, fica),
                          programas_pc (excecoes por PC), pc_apps.base,
                          pc_apps_eventos.nao_permitido
+  (no monitor.db, v3.12) tipos_dispositivo (lista travada de tipos, fica)
   agente_certificado.pem / agente_chave.pem
                          certificado HTTPS dos agentes (criado sozinho; se
                          apagar, um novo e gerado e os PCs param de enviar

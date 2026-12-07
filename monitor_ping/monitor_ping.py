@@ -24,7 +24,7 @@ Uso:
     pythonw monitor_ping.py                 (segundo plano, abre o navegador)
     python  monitor_ping.py --sem-navegador (com console, para ver o log)
 """
-VERSAO = "3.13"
+VERSAO = "3.14"
 
 import argparse
 import base64
@@ -343,7 +343,8 @@ class Banco:
                     id INTEGER PRIMARY KEY, inv_id INTEGER NOT NULL, hostname TEXT NOT NULL DEFAULT '',
                     tipo TEXT NOT NULL, servico TEXT NOT NULL, pedido_em TEXT NOT NULL,
                     pedido_por TEXT NOT NULL DEFAULT '', pedido_ip TEXT NOT NULL DEFAULT '', situacao TEXT NOT NULL,
-                    entregue_em TEXT, concluido_em TEXT, mensagem TEXT NOT NULL DEFAULT '');
+                    entregue_em TEXT, concluido_em TEXT, mensagem TEXT NOT NULL DEFAULT '',
+                    versao TEXT NOT NULL DEFAULT '');
                 CREATE INDEX IF NOT EXISTS ix_pccmd_inv ON pc_comandos(inv_id, situacao);
                 """
             )
@@ -376,6 +377,12 @@ class Banco:
                 self.con.execute("ALTER TABLE pc_apps ADD COLUMN base TEXT NOT NULL DEFAULT ''")
             if "nao_permitido" not in {r[1] for r in self.con.execute("PRAGMA table_info(pc_apps_eventos)")}:
                 self.con.execute("ALTER TABLE pc_apps_eventos ADD COLUMN nao_permitido INTEGER NOT NULL DEFAULT 0")
+            # v3.14: desinstalar pelo painel (agente 1.6): como cada programa desinstala sem ninguem no PC
+            # ('msi', 'silencioso' ou '') e a versao do programa no pedido
+            if "remover" not in {r[1] for r in self.con.execute("PRAGMA table_info(pc_apps)")}:
+                self.con.execute("ALTER TABLE pc_apps ADD COLUMN remover TEXT NOT NULL DEFAULT ''")
+            if "versao" not in {r[1] for r in self.con.execute("PRAGMA table_info(pc_comandos)")}:
+                self.con.execute("ALTER TABLE pc_comandos ADD COLUMN versao TEXT NOT NULL DEFAULT ''")
             # v3.13: excecao nos dois sentidos. As excecoes que ja existem ficam como estao: permitido neste PC
             if "permitido" not in {r[1] for r in self.con.execute("PRAGMA table_info(programas_pc)")}:
                 self.con.execute("ALTER TABLE programas_pc ADD COLUMN permitido INTEGER NOT NULL DEFAULT 1")
@@ -1151,6 +1158,8 @@ def criar_handler(app: App):
                 return self._json(dados_excecoes(app.db))
             if len(p) == 4 and p[:3] == ["api", "programas", "ficha"]:   # v3.13
                 d = ficha_programa(app.db, self._id(p[3]))
+                if d:
+                    d["reinicio_liberado"] = exige_senha   # v3.14: desinstalar pelo painel tambem exige senha
                 return self._json(d) if d else self._json({"erro": "Programa nao encontrado no catalogo"}, 404)
             if p == ["api", "servicos"]:
                 d = dados_servicos(app.db)
@@ -1305,6 +1314,17 @@ def criar_handler(app: App):
                     try:
                         cid = pedir_reinicio(app.db, self._id(p[2]), dados.get("servico"), app.cfg.web_usuario,
                                              self.client_address[0])
+                    except LookupError as ex:
+                        return self._json({"erro": str(ex)}, 404)
+                    return self._json({"ok": True, "id": cid})
+                if len(p) == 4 and p[:2] == ["api", "inventario"] and p[3] == "desinstalar_programa":
+                    # v3.14: so com usuario e senha no painel (fica registrado quem pediu), igual ao reinicio
+                    if not exige_senha:
+                        return self._json({"erro": "Desinstalar pelo painel so funciona com usuario e senha no painel "
+                                                   "([web] usuario e senha no config.ini do servidor)."}, 403)
+                    try:
+                        cid = pedir_desinstalacao(app.db, self._id(p[2]), dados.get("nome"), dados.get("versao"),
+                                                  app.cfg.web_usuario, self.client_address[0])
                     except LookupError as ex:
                         return self._json({"erro": str(ex)}, 404)
                     return self._json({"ok": True, "id": cid})
@@ -2071,6 +2091,9 @@ def validar_monitoramento(d):
             x = dict(nome=_txt(a.get("nome"), 200), versao=_txt(a.get("versao"), 80),
                      fabricante=_txt(a.get("fabricante"), 120), instalado_em=_txt(a.get("instalado_em"), 10),
                      escopo="usuario" if a.get("escopo") == "usuario" else "maquina")
+            # v3.14 (agente 1.6): so programa instalado para todos os usuarios pode ser desinstalado pelo painel
+            x["remover"] = a.get("remover") if a.get("remover") in ("msi", "silencioso") and x["escopo"] == "maquina" \
+                else ""
             if not RE_DATA.match(x["instalado_em"]):
                 x["instalado_em"] = ""
             x["chave"] = (x["nome"] + "|" + x["versao"]).lower()
@@ -2350,9 +2373,19 @@ def ficha_programa(db, programa_id):
     p["permitido"], p["aguardando"] = bool(p["permitido"]), bool(p["aguardando"])
     p["regra"] = _regra_geral(p["permitido"], p["aguardando"])
     inst = {}
-    for r in db.q("SELECT a.inv_id, a.nome, a.versao FROM programas p JOIN pc_apps a ON p.base=a.base "
-                  "AND p.fabricante=a.fabricante WHERE p.id=?", (programa_id,)):
+    det = {}
+    for r in db.q("SELECT a.inv_id, a.nome, a.versao, a.escopo, a.remover FROM programas p JOIN pc_apps a "
+                  "ON p.base=a.base AND p.fabricante=a.fabricante WHERE p.id=?", (programa_id,)):
         inst.setdefault(r["inv_id"], []).append((r["nome"], r["versao"]))
+        det.setdefault(r["inv_id"], []).append(r)
+    agv = {}   # versao do agente dos PCs que tem o programa (para o botao Desinstalar, v3.14)
+    if det:
+        for r in db.q(f"SELECT id, dados FROM inventario WHERE id IN ({','.join('?' * len(det))})", tuple(det)):
+            try:
+                agv[r["id"]] = json.loads(r["dados"] or "{}").get("agente_versao")
+            except ValueError:
+                agv[r["id"]] = None
+    ped = pedidos_desinstalar(db)
     exc_pc = {r["inv_id"]: (bool(r["permitido"]), r["criado_em"]) for r in db.q(
         "SELECT inv_id, permitido, criado_em FROM programas_pc WHERE programa_id=?", (programa_id,))}
     exc_set = {r["setor"].upper(): (bool(r["permitido"]), r["criado_em"]) for r in db.q(
@@ -2370,6 +2403,11 @@ def ficha_programa(db, programa_id):
         x["instalado"] = bool(v)
         x["nomes"] = sorted({n for n, _ in v})
         x["versoes"] = sorted({ver for _, ver in v if ver})
+        x["instalados"] = [dict(nome=a["nome"], versao=a["versao"], escopo=a["escopo"],
+                                desinstalar=bloqueio_desinstalar(x["estado"], a["escopo"], a["remover"],
+                                                                 agv.get(x["inv_id"])),
+                                pedido=ped.get((x["inv_id"], a["nome"].lower(), a["versao"].lower())))
+                           for a in det.get(x["inv_id"], [])]
     setores = []
     for st in sorted({x["setor"] for x in pcs if x["setor"]} | set(exc_set)):
         ids = [x for x in pcs if x["setor"] == st]
@@ -2502,11 +2540,12 @@ def gravar_monitoramento(db, inv_id, m, ts=None):
                 for a in novos.values():
                     base = nome_base(a["nome"])
                     con.execute("INSERT INTO pc_apps (inv_id, chave, nome, versao, fabricante, instalado_em, escopo, "
-                                "visto_desde, base) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT (inv_id, chave) DO UPDATE SET "
-                                "nome=excluded.nome, fabricante=excluded.fabricante, "
-                                "instalado_em=excluded.instalado_em, escopo=excluded.escopo, base=excluded.base",
+                                "visto_desde, base, remover) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT (inv_id, chave) "
+                                "DO UPDATE SET nome=excluded.nome, fabricante=excluded.fabricante, "
+                                "instalado_em=excluded.instalado_em, escopo=excluded.escopo, base=excluded.base, "
+                                "remover=excluded.remover",
                                 (inv_id, a["chave"], a["nome"], a["versao"], a["fabricante"], a["instalado_em"],
-                                 a["escopo"], ts, base))
+                                 a["escopo"], ts, base, a["remover"]))
                     # v3.11: programa nunca visto entra no catalogo (v3.13: aguardando definicao)
                     con.execute("INSERT OR IGNORE INTO programas (base, fabricante, primeiro_visto) VALUES (?,?,?)",
                                 (base, a["fabricante"], ts))
@@ -2630,6 +2669,7 @@ def rede_resumo(db, inv_id=None):
 # ---------------------------------------------------------------- servicos do Windows (v3.8, agente 1.5)
 RE_SERVICO = re.compile(r"^[A-Za-z0-9_.$\- ]{1,80}$")   # nome do servico; sem curingas (* ? [ ]) nem barras
 AGENTE_SERVICOS = "1.5"
+AGENTE_DESINSTALAR = "1.6"   # v3.14: desinstalar programa negado pelo painel
 PRAZO_ENTREGA_MIN = 60     # pedido que o PC nao buscou em 1 h expira
 PRAZO_RESULTADO_MIN = 30   # buscou e nao devolveu o resultado em 30 min: "sem resposta"
 NOMES_STATUS = {"Running": "rodando", "Stopped": "parado", "StartPending": "iniciando", "StopPending": "parando",
@@ -2739,30 +2779,121 @@ def gravar_resultados(db, inv_id, resultados):
             continue   # repetido ou de outro PC: ignora
         c = c[0]
         sit = "ok" if x["ok"] else "erro"
+        des = c["tipo"] == "desinstalar_programa"
         db.x("UPDATE pc_comandos SET situacao=?, concluido_em=?, mensagem=? WHERE id=?",
-             (sit, agora(), x["mensagem"] or ("reiniciado" if x["ok"] else "erro sem mensagem"), c["id"]))
+             (sit, agora(), x["mensagem"] or (("desinstalado" if des else "reiniciado") if x["ok"]
+                                              else "erro sem mensagem"), c["id"]))
         db.x("INSERT INTO pc_auditoria (inv_id, ts, categoria, campo, antes, depois) VALUES (?,?,?,?,?,?)",
-             (inv_id, agora(), "servicos", f"Reinicio do servico {c['servico']}",
+             (inv_id, agora(), "programas" if des else "servicos",
+              f"Desinstalacao de {nome_versao(c['servico'], c['versao'])}" if des else f"Reinicio do servico {c['servico']}",
               f"pedido por {c['pedido_por'] or '?'} ({c['pedido_ip']}) em {c['pedido_em']}",
               ("ok: " if x["ok"] else "ERRO: ") + (x["mensagem"] or "")))
-        log.info("Servico: reinicio de %s em %s (pedido %d): %s %s", c["servico"], c["hostname"], c["id"],
-                 sit, x["mensagem"])
+        if des:
+            log.info("Programa: desinstalacao de %s em %s (pedido %d): %s %s", nome_versao(c["servico"], c["versao"]),
+                     c["hostname"], c["id"], sit, x["mensagem"])
+        else:
+            log.info("Servico: reinicio de %s em %s (pedido %d): %s %s", c["servico"], c["hostname"], c["id"],
+                     sit, x["mensagem"])
+
+
+def nome_versao(nome, versao):
+    """'Programa 1.0' sem repetir a versao quando ela ja esta no nome (comum no Windows)."""
+    nome, versao = str(nome or ""), str(versao or "")
+    return nome if not versao or nome.lower().endswith(versao.lower()) else f"{nome} {versao}"
+
+
+def bloqueio_desinstalar(estado, escopo, remover, agente_versao):
+    """v3.14: '' = o painel pode pedir para desinstalar; senao o motivo (aparece no botao desligado)."""
+    if estado != "negado":
+        return "so programa negado neste PC pode ser desinstalado pelo painel"
+    if not versao_ao_menos(agente_versao, AGENTE_DESINSTALAR):
+        return (f"o agente deste PC e o {agente_versao or '?'}: desinstalar precisa do agente {AGENTE_DESINSTALAR} "
+                "(ele se atualiza sozinho)")
+    if escopo == "usuario":
+        return "instalado so para um usuario: precisa desinstalar no PC"
+    if not remover:
+        return "nao desinstala sozinho (o desinstalador abre janela): precisa desinstalar no PC"
+    return ""
+
+
+def _app_do_pc(db, inv_id, nome, versao):
+    """Linha do pc_apps (ultima lista do agente) com o estado de hoje naquele PC; None se nao esta instalado."""
+    a = db.q("SELECT nome, versao, fabricante, escopo, remover, base FROM pc_apps WHERE inv_id=? AND chave=?",
+             (inv_id, (str(nome) + "|" + str(versao)).lower()))
+    if not a:
+        return None
+    a = a[0]
+    with db.lock:
+        est = _estado_programa(db.con, inv_id, a["base"], a["fabricante"])
+    a["estado"] = {1: "permitido", 0: "negado", 2: "aguardando"}[est]
+    return a
+
+
+def pedidos_desinstalar(db, inv_id=None):
+    """{(inv_id, nome, versao) em minusculas: situacao} dos pedidos de desinstalacao ainda em andamento."""
+    f, a = (" AND inv_id=?", (inv_id,)) if inv_id else ("", ())
+    return {(r["inv_id"], r["servico"].lower(), r["versao"].lower()): r["situacao"] for r in db.q(
+        "SELECT inv_id, servico, versao, situacao FROM pc_comandos WHERE tipo='desinstalar_programa' "
+        "AND situacao IN ('pendente', 'entregue')" + f, a)}
+
+
+def pedir_desinstalacao(db, inv_id, nome, versao, usuario, ip):
+    """v3.14: cria o pedido de desinstalar um programa NEGADO neste PC. ValueError com o motivo quando nao pode."""
+    pc = db.q("SELECT hostname, dados FROM inventario WHERE id=?", (inv_id,))
+    if not pc:
+        raise LookupError("PC nao encontrado")
+    nome, versao = _txt(nome, 200), _txt(versao, 80)
+    if not nome:
+        raise ValueError("Informe o programa.")
+    vencer_comandos(db)
+    a = _app_do_pc(db, inv_id, nome, versao)
+    if a is None:
+        raise ValueError(f"{nome_versao(nome, versao)} nao esta instalado neste PC (pela ultima lista que o agente mandou).")
+    ver = json.loads(pc[0]["dados"] or "{}").get("agente_versao")
+    motivo = bloqueio_desinstalar(a["estado"], a["escopo"], a["remover"], ver)
+    if motivo:
+        raise ValueError(f"{nome_versao(a['nome'], a['versao'])}: {motivo}.")
+    if (inv_id, a["nome"].lower(), a["versao"].lower()) in pedidos_desinstalar(db, inv_id):
+        raise ValueError(f"Ja existe um pedido para desinstalar {nome_versao(a['nome'], a['versao'])} aguardando este PC.")
+    cid = db.x("INSERT INTO pc_comandos (inv_id, hostname, tipo, servico, versao, pedido_em, pedido_por, pedido_ip, "
+               "situacao) VALUES (?,?,?,?,?,?,?,?,'pendente')", (inv_id, pc[0]["hostname"], "desinstalar_programa",
+                                                                 a["nome"], a["versao"], agora(), usuario, ip))
+    log.info("Programa: desinstalacao de %s em %s pedida por %s (%s), pedido %d", nome_versao(a["nome"], a["versao"]),
+             pc[0]["hostname"], usuario or "?", ip, cid)
+    return cid
 
 
 def entregar_comandos(db, inv_id):
-    """Pedidos pendentes deste PC (servico ainda na lista); marca como entregues (nunca entrega duas vezes)."""
+    """Pedidos pendentes deste PC; marca como entregues (nunca entrega duas vezes). Reinicio: so se o servico
+    ainda esta na lista. Desinstalar (v3.14): so se o programa continua instalado e NEGADO neste PC, e um por
+    vez (a tarefa do agente tem limite de 10 min); os outros ficam para a proxima ida do agente."""
     vencer_comandos(db)
     lista = {n.lower() for n in servicos_do_pc(db, inv_id)}
-    r = []
-    for c in db.q("SELECT id, tipo, servico FROM pc_comandos WHERE inv_id=? AND situacao='pendente' ORDER BY id",
-                  (inv_id,)):
-        if c["servico"].lower() not in lista:
-            db.x("UPDATE pc_comandos SET situacao='cancelado', concluido_em=?, mensagem='o servico saiu da lista "
-                 "antes do PC buscar o pedido; nada foi feito' WHERE id=?", (agora(), c["id"]))
-            continue
+    r, desinstalar = [], False
+    for c in db.q("SELECT id, tipo, servico, versao FROM pc_comandos WHERE inv_id=? AND situacao='pendente' "
+                  "ORDER BY id", (inv_id,)):
+        if c["tipo"] == "desinstalar_programa":
+            a = _app_do_pc(db, inv_id, c["servico"], c["versao"])
+            motivo = ("o programa saiu do PC antes do agente buscar o pedido" if a is None else
+                      f"o programa deixou de ser negado neste PC (hoje: {a['estado']}) antes do agente buscar o "
+                      "pedido" if a["estado"] != "negado" else "")
+            if motivo:
+                db.x("UPDATE pc_comandos SET situacao='cancelado', concluido_em=?, mensagem=? WHERE id=?",
+                     (agora(), motivo + "; nada foi feito", c["id"]))
+                continue
+            if desinstalar:
+                continue
+            desinstalar = True
+            item = dict(id=c["id"], tipo=c["tipo"], nome=c["servico"], versao=c["versao"])
+        else:
+            if c["servico"].lower() not in lista:
+                db.x("UPDATE pc_comandos SET situacao='cancelado', concluido_em=?, mensagem='o servico saiu da lista "
+                     "antes do PC buscar o pedido; nada foi feito' WHERE id=?", (agora(), c["id"]))
+                continue
+            item = dict(id=c["id"], tipo=c["tipo"], servico=c["servico"])
         db.x("UPDATE pc_comandos SET situacao='entregue', entregue_em=? WHERE id=? AND situacao='pendente'",
              (agora(), c["id"]))
-        r.append(c)
+        r.append(item)
     return r
 
 
@@ -2796,7 +2927,7 @@ def dados_servicos(db):
                  "LEFT JOIN inventario i ON i.id=s.inv_id ORDER BY s.inv_id<>0, i.hostname COLLATE NOCASE, s.nome")
     parados = db.q("SELECT s.nome, COUNT(*) n FROM pc_servicos s WHERE s.status<>'Running' AND s.status<>'NaoExiste' "
                    "AND s.inicio='Automatic' GROUP BY s.nome")
-    cmds = db.q("SELECT * FROM pc_comandos ORDER BY id DESC LIMIT 200")
+    cmds = db.q("SELECT * FROM pc_comandos WHERE tipo='reiniciar' ORDER BY id DESC LIMIT 200")
     return dict(lista=lista, parados={r["nome"].lower(): r["n"] for r in parados}, comandos=cmds)
 
 
@@ -2918,11 +3049,13 @@ def dados_saude_pc(db, cfg, inv_id, qs):
                      tx_pico=r["tx_pico"]) for r in db.q(
         "SELECT * FROM pc_rede_dia WHERE inv_id=? AND dia >= ? ORDER BY dia", (inv_id, ini))]
     setor = setor_do_pc((db.q("SELECT hostname FROM inventario WHERE id=?", (inv_id,)) or [{}])[0].get("hostname"))
-    apps = db.q("SELECT a.nome, a.versao, a.fabricante, a.instalado_em, a.escopo, a.visto_desde, p.id programa_id, "
+    apps = db.q("SELECT a.nome, a.versao, a.fabricante, a.instalado_em, a.escopo, a.remover, a.visto_desde, "
+                "p.id programa_id, "
                 "COALESCE(p.permitido, 0) geral, COALESCE(p.aguardando, 1) aguardando, (SELECT x.permitido FROM programas_pc x WHERE x.inv_id=a.inv_id "
                 "AND x.programa_id=p.id) excecao, (SELECT s.permitido FROM programas_setor s WHERE s.setor=? "
                 "AND s.programa_id=p.id) excecao_setor FROM pc_apps a LEFT JOIN programas p ON p.base=a.base "
                 "AND p.fabricante=a.fabricante WHERE a.inv_id=? ORDER BY a.nome COLLATE NOCASE", (setor, inv_id))
+    ped = pedidos_desinstalar(db, inv_id)
     for a in apps:   # excecao (do PC) e excecao_setor: None = sem excecao; vale PC, senao setor, senao regra geral
         a["geral"] = bool(a["geral"])
         a["excecao"] = None if a["excecao"] is None else bool(a["excecao"])
@@ -2933,6 +3066,9 @@ def dados_saude_pc(db, cfg, inv_id, qs):
         e = a["excecao"] if a["excecao"] is not None else a["excecao_setor"]
         a["estado"] = a["regra"] if e is None else "permitido" if e else "negado"
         a["permitido"] = a["estado"] == "permitido"
+        # v3.14: '' = pode pedir para desinstalar; senao o motivo. pedido: pendente/entregue (em andamento)
+        a["desinstalar"] = bloqueio_desinstalar(a["estado"], a["escopo"], a["remover"], it.get("agente_versao"))
+        a["pedido"] = ped.get((inv_id, a["nome"].lower(), a["versao"].lower()))
     eventos = db.q("SELECT ts, tipo, nome, versao_antes, versao, fabricante, nao_permitido, inv_id FROM pc_apps_eventos "
                    "WHERE inv_id=? ORDER BY ts DESC, id DESC LIMIT 500", (inv_id,))
     hoje = regra_hoje(db)
@@ -2974,7 +3110,7 @@ def dados_auditoria(db, qs):
             "LEFT JOIN filiais f ON f.id=h.filial_id WHERE {t}.ts >= ?")
     f_pc, a_pc = (" AND {t}.inv_id=?", [int(iid)]) if iid.isdigit() else ("", [])
     itens = []
-    if cat in ("", "identificacao", "sistema", "hardware", "rede", "servicos"):
+    if cat in ("", "identificacao", "sistema", "hardware", "rede", "servicos", "programas"):
         sql = ("SELECT a.id, a.ts, a.inv_id, a.categoria, a.campo, a.antes, a.depois, i.hostname, f.nome filial "
                "FROM pc_auditoria a" + base.format(t="a") + f_pc.format(t="a") + (" AND a.categoria=?" if cat else "")
                + " ORDER BY a.ts DESC, a.id DESC LIMIT 20000")
@@ -3003,8 +3139,8 @@ def dados_auditoria(db, qs):
     for r in db.q("SELECT a.categoria c, COUNT(*) n FROM pc_auditoria a" + base.format(t="a") + f_pc.format(t="a")
                   + " GROUP BY a.categoria", [ini] + a_pc):
         contagem[r["c"]] = r["n"]
-    contagem["programas"] = db.q("SELECT COUNT(*) n FROM pc_apps_eventos e" + base.format(t="e")
-                                 + f_pc.format(t="e"), [ini] + a_pc)[0]["n"]
+    contagem["programas"] = contagem.get("programas", 0) + db.q(
+        "SELECT COUNT(*) n FROM pc_apps_eventos e" + base.format(t="e") + f_pc.format(t="e"), [ini] + a_pc)[0]["n"]
     return dict(itens=itens[:3000], total=len(itens), dias=dias, categorias=CATEGORIAS_AUDITORIA, contagem=contagem)
 
 
@@ -3140,8 +3276,11 @@ def criar_handler_agente(app: App):
                 if resultados:
                     gravar_resultados(app.db, r["id"], resultados)
                 r["servicos"] = servicos_do_pc(app.db, r["id"])
+                # v3.14: o agente 1.6 manda sem_comandos na segunda ida da mesma execucao (a que leva o resultado):
+                # pedido entregue ali nao seria executado
                 r["comandos"] = (entregar_comandos(app.db, r["id"]) if r.get("acao") != "desinstalar"
-                                 and versao_ao_menos(d.get("agente_versao"), AGENTE_SERVICOS) else [])
+                                 and versao_ao_menos(d.get("agente_versao"), AGENTE_SERVICOS)
+                                 and bruto.get("sem_comandos") is not True else [])
                 r["atualizacao"] = None
                 pub = versao_publicada() if app.cfg.atualizar_agentes else None
                 if pub and d.get("agente_versao") and d["agente_versao"] != pub and r.get("acao") != "desinstalar":

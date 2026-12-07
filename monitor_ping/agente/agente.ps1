@@ -22,11 +22,14 @@ param([switch]$Instalar, [switch]$Desinstalar, [switch]$Agora, [switch]$PosAtual
 # Servicos (v1.5): so a situacao (rodando/parado e tipo de inicio) dos servicos do Windows que a TI
 # colocou na lista do painel. Reinicia um servico quando o painel pede, e SO se ele estiver nessa lista;
 # cada pedido e o resultado ficam no agente.log e no painel.
+# Desinstalar programa (v1.6): so quando o painel pede, e o painel so pede para programa NEGADO neste PC.
+#   O servidor manda nome e versao; o comando de desinstalacao vem do registro deste PC (MSI ou o modo
+#   silencioso do proprio programa). Sem modo silencioso: nada feito. Nunca reinicia o PC.
 # Desinstalar: desinstalar_agente.bat (como administrador) ou pelo painel do monitor.
 # Gerado pelo Monitor de Filiais em __GERADO__ para __SERVIDOR__
 # ============================================================================================
 $ErrorActionPreference = 'Stop'
-$AgenteVersao = '1.5'
+$AgenteVersao = '1.6'
 $Servidor = '__SERVIDOR__'
 $Chave = '__CHAVE__'
 $Pino = '__PINO__'
@@ -43,6 +46,7 @@ $ArqAnterior = Join-Path $Pasta 'agente.ps1.anterior'
 $ArqTrava = Join-Path $Pasta 'atualizando.trava'
 $IntervaloPadraoMin = 15   # envio de disco/memoria/processos; o servidor manda o valor do config.ini
 $script:ErroRegistrado = $false
+$script:SemComandos = $false
 
 function Escrever-Log([string]$Msg) {
     try {
@@ -249,6 +253,15 @@ function Coletar-Processos([int]$Quantos = 15) {
     return $r
 }
 
+# v1.6: como o painel pode pedir para desinstalar sem ninguem no PC: 'msi' (msiexec /x silencioso),
+# 'silencioso' (o programa informa o proprio comando silencioso) ou '' (so desinstala com janela).
+$ReCodigoMsi = '^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$'
+function Modo-Remover($k) {
+    if ($k.PSChildName -match $ReCodigoMsi -and $k.WindowsInstaller -eq 1) { return 'msi' }
+    if (Txt $k.QuietUninstallString) { return 'silencioso' }
+    return ''
+}
+
 # Programas instalados: o que aparece em "Aplicativos instalados" (registro Uninstall), sem
 # componentes do Windows e sem atualizacoes (KB).
 function Ler-Desinstalar([string]$Chave, [string]$Escopo) {
@@ -260,7 +273,8 @@ function Ler-Desinstalar([string]$Chave, [string]$Escopo) {
         $data = ''
         if ((Txt $k.InstallDate) -match '^(\d{4})(\d{2})(\d{2})$') { $data = "$($Matches[1])-$($Matches[2])-$($Matches[3])" }
         $r += New-Object PSObject -Property ([ordered]@{
-            nome = $nome; versao = Txt $k.DisplayVersion; fabricante = Txt $k.Publisher; instalado_em = $data; escopo = $Escopo })
+            nome = $nome; versao = Txt $k.DisplayVersion; fabricante = Txt $k.Publisher; instalado_em = $data; escopo = $Escopo
+            remover = $(if ($Escopo -eq 'maquina') { Modo-Remover $k } else { '' }) })
     }
     return $r
 }
@@ -294,7 +308,8 @@ function Coletar-Apps {
         if ($vistos.ContainsKey($k)) { continue }
         $vistos[$k] = 1
         $r += New-Object PSObject -Property ([ordered]@{
-            nome = $a.nome; versao = $a.versao; fabricante = $a.fabricante; instalado_em = $a.instalado_em; escopo = $a.escopo })
+            nome = $a.nome; versao = $a.versao; fabricante = $a.fabricante; instalado_em = $a.instalado_em; escopo = $a.escopo
+            remover = $(if ($a.escopo -eq 'maquina') { Txt $a.remover } else { '' }) })
     }
     return $r
 }
@@ -378,22 +393,86 @@ function Reiniciar-Servico([string]$Nome) {
     return $msg
 }
 
+# v1.6: desinstala um programa quando o painel pede (o painel so pede para programa NEGADO neste PC).
+# O servidor manda so NOME e VERSAO: o comando sai do registro deste PC, nunca do servidor.
+#   MSI: msiexec /x {codigo} /qn /norestart; senao o QuietUninstallString do proprio programa.
+#   Sem modo silencioso ou instalado so para um usuario: nada feito. NUNCA reinicia o PC.
+# Prazo de 4 min (a tarefa agendada tem limite de 10 min por execucao): passou, encerra o desinstalador.
+$PrazoDesinstalarSeg = 240
+function Achar-Programa([string]$Nome, [string]$Versao) {
+    $base = 'Microsoft\Windows\CurrentVersion\Uninstall\*'
+    foreach ($ch in @("HKLM:\SOFTWARE\$base", "HKLM:\SOFTWARE\WOW6432Node\$base")) {
+        foreach ($k in @(Get-ItemProperty -Path $ch -ErrorAction SilentlyContinue)) {
+            if ($k.SystemComponent -eq 1 -or $k.ParentKeyName) { continue }
+            if ((Txt $k.DisplayName) -eq $Nome -and (Txt $k.DisplayVersion) -eq $Versao) { return $k }
+        }
+    }
+    return $null
+}
+
+function Desinstalar-Programa([string]$Nome, [string]$Versao) {
+    $k = Achar-Programa $Nome $Versao
+    if (-not $k) { throw "'$Nome $Versao' nao esta entre os programas instalados para todos os usuarios deste PC; nada feito" }
+    $modo = Modo-Remover $k
+    if ($modo -eq 'msi') {
+        $exe = "$env:SystemRoot\System32\msiexec.exe"; $arg = "/x $($k.PSChildName) /qn /norestart"
+    } elseif ($modo -eq 'silencioso') {
+        $q = Txt $k.QuietUninstallString
+        if ($q -match '^"([^"]+)"\s*(.*)$') { $exe = $Matches[1]; $arg = $Matches[2] }
+        elseif ($q -match '^(.+?\.exe)(\s+(.*))?$') { $exe = $Matches[1]; $arg = [string]$Matches[3] }
+        else { throw "comando de desinstalacao silenciosa nao reconhecido ($q); nada feito" }
+        if ($exe -match '(?i)(^|\\)msiexec(\.exe)?$' -and $arg -notmatch '(?i)/norestart') { $arg = "$arg /norestart".Trim() }
+    } else { throw 'este programa nao tem desinstalacao silenciosa: precisa desinstalar no PC; nada feito' }
+    $p = if ($arg) { Start-Process -FilePath $exe -ArgumentList $arg -PassThru -WindowStyle Hidden }
+         else { Start-Process -FilePath $exe -PassThru -WindowStyle Hidden }
+    $null = $p.Handle   # sem isso o PowerShell 5.1 pode perder o codigo de saida
+    if (-not $p.WaitForExit($PrazoDesinstalarSeg * 1000)) {
+        & taskkill.exe /PID $p.Id /T /F *> $null
+        throw "($modo) o desinstalador nao terminou em $([int]($PrazoDesinstalarSeg / 60)) min (provavelmente esperando uma janela) e foi encerrado; confira no PC"
+    }
+    $cod = $p.ExitCode
+    $reiniciar = $cod -eq 3010 -or $cod -eq 1641
+    if ($cod -ne 0 -and $cod -ne 1605 -and -not $reiniciar) { throw "($modo) o desinstalador terminou com o codigo $cod; confira no PC" }
+    # alguns desinstaladores seguem rodando depois de devolver o codigo: espera ate 60 s o programa sair da lista
+    $fim = (Get-Date).AddSeconds(60)
+    while ((Achar-Programa $Nome $Versao) -and (Get-Date) -lt $fim) { Start-Sleep -Seconds 5 }
+    $ainda = [bool](Achar-Programa $Nome $Versao)
+    if ($reiniciar) { return "($modo) desinstalado; falta reiniciar o PC para concluir (codigo $cod; o agente nao reinicia)" }
+    if ($ainda) { throw "($modo) o desinstalador terminou (codigo $cod), mas o programa continua na lista do Windows; confira no PC" }
+    if ($cod -eq 1605) { return "($modo) ja nao estava instalado (codigo 1605); saiu da lista" }
+    return "($modo) desinstalado (codigo 0)"
+}
+
 function Executar-Comandos($r) {
     $est = Ler-Estado
     $permitidos = @{}
     foreach ($n in @($r.servicos)) { if ($n) { $permitidos[([string]$n).ToLower()] = $true } }
     $res = @(@($est.resultados) | Where-Object { $_ })
+    $desinstalou = $false
     foreach ($c in @($r.comandos)) {
         if (-not $c) { continue }
-        $nome = [string]$c.servico
+        $tipo = [string]$c.tipo
         $ok = $false
+        $desc = "comando '$tipo'"
         try {
-            if ([string]$c.tipo -ne 'reiniciar') { throw "comando desconhecido '$($c.tipo)'; nada feito" }
-            if ($nome -notmatch $ReServico -or -not $permitidos.ContainsKey($nome.ToLower())) { throw "servico '$nome' fora da lista de servicos monitorados; nada feito" }
-            $msg = Reiniciar-Servico $nome
+            if ($tipo -eq 'reiniciar') {
+                $nome = [string]$c.servico
+                $desc = "reiniciar o servico '$nome'"
+                if ($nome -notmatch $ReServico -or -not $permitidos.ContainsKey($nome.ToLower())) { throw "servico '$nome' fora da lista de servicos monitorados; nada feito" }
+                $msg = Reiniciar-Servico $nome
+            } elseif ($tipo -eq 'desinstalar_programa') {
+                $desc = "desinstalar '$([string]$c.nome) $([string]$c.versao)'"
+                if ($desinstalou) { throw 'uma desinstalacao por execucao do agente; peca de novo; nada feito' }
+                $desinstalou = $true
+                # resultado provisorio: se a tarefa for encerrada no meio, ele vai ao painel na proxima execucao
+                $est.resultados = @($res + [ordered]@{ id = [int]$c.id; ok = $false
+                    mensagem = 'o agente foi encerrado durante a desinstalacao (desligou o PC?); confira no PC' })
+                Gravar-Estado $est
+                $msg = Desinstalar-Programa ([string]$c.nome) ([string]$c.versao)
+            } else { throw "comando desconhecido '$tipo'; nada feito" }
             $ok = $true
         } catch { $msg = $_.Exception.Message }
-        Escrever-Log "Pedido $($c.id) do painel: reiniciar o servico '$nome': $(if ($ok) { 'ok' } else { 'ERRO' }) - $msg"
+        Escrever-Log "Pedido $($c.id) do painel: $($desc): $(if ($ok) { 'ok' } else { 'ERRO' }) - $msg"
         $res += [ordered]@{ id = [int]$c.id; ok = $ok; mensagem = (Txt $msg) }
     }
     $est.resultados = $res
@@ -504,6 +583,7 @@ function Executar-Coleta([bool]$Forcar) {
     $mon.servicos = $servicos
     $dados.monitoramento = $mon
     if ($resultados.Count) { $dados.comandos_resultado = $resultados }
+    if ($script:SemComandos) { $dados.sem_comandos = $true }   # v1.6: segunda ida da mesma execucao: sem pedido novo
     $json = $dados | ConvertTo-Json -Depth 6 -Compress
     try {
         $r = Enviar $json
@@ -715,6 +795,7 @@ try {
         $cmds = @(@($r.comandos) | Where-Object { $_ })
         if ($cmds.Count) { Executar-Comandos $r }
         if ($cmds.Count -or $script:ListaMudou) {
+            $script:SemComandos = $true   # pedido entregue nesta ida nao seria executado
             try { $r2 = Executar-Coleta $true; if ($r2) { $r = $r2 } } catch {}
         }
     }

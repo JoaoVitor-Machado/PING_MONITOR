@@ -1327,15 +1327,31 @@ const NOME_INI={Automatic:'automatico',Manual:'manual',Disabled:'desativado',Boo
 const NOME_CMD={pendente:'aguardando o PC',entregue:'executando',ok:'ok',erro:'erro',expirado:'expirado',sem_resposta:'sem resposta',cancelado:'cancelado'};
 const svTag=s=>el('span',{class:'tag'+(s.status=='Running'||s.status=='NaoExiste'?'':s.inicio=='Automatic'?' r':' a'),text:NOME_SV[s.status]||s.status});
 const cmdTag=c=>el('span',{class:'tag'+(c.situacao=='ok'?'':c.situacao=='pendente'||c.situacao=='entregue'?' a':' r'),text:NOME_CMD[c.situacao]||c.situacao});
-const cabComandos=comPC=>el('thead',{},el('tr',{},...['Pedido em',...(comPC?['PC']:[]),'Servico','Quem (usuario do painel · IP)','Situacao','Resultado','Concluido em'].map(t=>el('th',{text:t}))));
+const cabComandos=(comPC,rot)=>el('thead',{},el('tr',{},...['Pedido em',...(comPC?['PC']:[]),rot||'Servico','Quem (usuario do painel · IP)','Situacao','Resultado','Concluido em'].map(t=>el('th',{text:t}))));
+const ehDesinst=c=>c.tipo=='desinstalar_programa';   // v3.14
+const nomeVer=(n,v)=>!v||n.toLowerCase().endsWith(v.toLowerCase())?n:n+' '+v;
 function linhaComando(c,comPC){
-  return el('tr',{},el('td',{class:'mut',text:dh(c.pedido_em)}),comPC?el('td',{},el('a',{href:'#/saude/'+c.inv_id,text:c.hostname||'?'})):null,el('td',{},el('b',{text:c.servico})),
+  return el('tr',{},el('td',{class:'mut',text:dh(c.pedido_em)}),comPC?el('td',{},el('a',{href:'#/saude/'+c.inv_id,text:c.hostname||'?'})):null,el('td',{},el('b',{text:ehDesinst(c)?nomeVer(c.servico,c.versao):c.servico})),
     el('td',{class:'mut',text:(c.pedido_por||'?')+' · '+c.pedido_ip}),el('td',{},cmdTag(c)),
-    el('td',{class:'peq',text:c.mensagem||(c.situacao=='pendente'?'o PC busca no proximo envio (ate 15 min)':c.situacao=='entregue'?'o PC esta reiniciando':'')}),
+    el('td',{class:'peq',text:c.mensagem||(c.situacao=='pendente'?'o PC busca no proximo envio (ate 15 min)':c.situacao=='entregue'?(ehDesinst(c)?'o PC esta desinstalando (ate 5 min)':'o PC esta reiniciando'):'')}),
     el('td',{class:'mut',text:c.concluido_em?dh(c.concluido_em):''}));
 }
+// v3.14: desinstalar programa NEGADO neste PC (agente 1.6). O servidor diz se pode (x.desinstalar: '' = pode,
+// senao o motivo) e se ja ha pedido em andamento (x.pedido). O comando sai do registro do PC, nunca do painel.
+function botaoDesinstalar(invId,host,x,lib,recarregar){
+  if(x.desinstalar===undefined)return null;   // servidor antigo
+  if(x.pedido)return el('span',{class:'tag a',title:'pedido de desinstalacao '+(x.pedido=='entregue'?'em execucao no PC':'aguardando o PC buscar (ate 15 min)'),text:x.pedido=='entregue'?'desinstalando':'desinstalacao pedida'});
+  const b=el('button',{class:'l',text:'Desinstalar'});
+  const motivo=!lib?'desinstalar pelo painel so funciona com usuario e senha no painel ([web] usuario e senha no config.ini)':x.desinstalar;
+  if(motivo){b.disabled=true;b.title=motivo;return b}
+  b.title='desinstalar '+nomeVer(x.nome,x.versao)+' deste PC, sem janela e sem reiniciar';
+  b.onclick=async ev=>{ev.stopPropagation();
+    if(!confirm('Desinstalar '+nomeVer(x.nome,x.versao)+' de '+host+'?\n\nO agente do PC executa no proximo envio (ate 15 min), sem janela e SEM reiniciar o PC (se faltar reiniciar, o painel avisa).\nNao da para desfazer pelo painel: para voltar, e preciso instalar de novo.'))return;
+    b.disabled=true;try{await api('POST','/api/inventario/'+invId+'/desinstalar_programa',{nome:x.nome,versao:x.versao});toast('Pedido criado: '+host+' desinstala '+x.nome+' no proximo envio (ate 15 min). Acompanhe na Saude do PC.');recarregar()}catch(e){toast(e.message,true);b.disabled=false}};
+  return b;
+}
 function cartaoServicosPC(d,id){
-  const lib=d.reinicio_liberado,agOk=d.agente_servicos,porNome={};
+  const lib=d.reinicio_liberado,agOk=d.agente_servicos,porNome={},cmdsSv=d.comandos.filter(c=>!ehDesinst(c));
   for(const s of d.servicos)porNome[s.nome.toLowerCase()]=s;
   const tb=el('tbody');
   for(const l of d.servicos_lista){
@@ -1360,7 +1376,7 @@ function cartaoServicosPC(d,id){
   return el('div',{class:'card'},el('h2',{},'Servicos do Windows',el('span',{class:'mut peq',text:'situacao enviada pelo agente (mudou: chega em ate 5 min) · reinicio remoto '+(lib?'liberado':'desligado (painel sem senha)')})),
     !agOk?el('p',{class:'msg',style:'margin:0 0 10px',text:'Este PC esta no agente '+(d.agente_versao||'?')+': a situacao dos servicos e o reinicio chegam com o agente 1.5'+(semAuto(d.agente_versao)?' (rode o .bat uma vez neste PC).':' (ele se atualiza sozinho).')}):null,
     el('div',{class:'tw'},el('table',{},el('thead',{},el('tr',{},...['Servico','Situacao','Inicio','',''].map(t=>el('th',{text:t})))),tb)),f,
-    d.comandos.length?el('div',{},el('div',{class:'gtit',text:'Pedidos de reinicio neste PC'}),el('div',{class:'tw'},el('table',{},cabComandos(false),el('tbody',{},...d.comandos.map(c=>linhaComando(c,false)))))):null);
+    cmdsSv.length?el('div',{},el('div',{class:'gtit',text:'Pedidos de reinicio neste PC'}),el('div',{class:'tw'},el('table',{},cabComandos(false),el('tbody',{},...cmdsSv.map(c=>linhaComando(c,false)))))):null);
 }
 // v3.12: lista travada de tipos de dispositivo. O cadastro de dispositivo so escolhe daqui e os filtros do
 // Inventario saem daqui. Sai da lista so tipo sem uso; PC (agente) e Roteador principal sao fixos.
@@ -1538,6 +1554,7 @@ async function telaPrograma(pid){
       let acoes;
       if(x.excecao!=null){const volta='regra '+(x.excecao_setor!=null?'do setor '+x.setor+' ('+(x.excecao_setor?'permitido':'negado')+')':'geral ('+EST[rg][0]+')');const b=el('button',{class:'l',text:'Tirar excecao',title:'o PC volta para a '+volta});b.onclick=()=>{if(confirm('Tirar a excecao de '+d.base+' no PC '+x.hostname+'?\nO PC volta para a '+volta+'.'))fazer(()=>excecaoPC(x.inv_id,d.id,''),'Excecao retirada: '+x.hostname+'.',b)};acoes=[b]}
       else acoes=botaoPara(x.estado,'neste PC',v=>excecaoPC(x.inv_id,d.id,v),v=>d.base+' '+(v=='permitido'?'permitido':'negado')+' so em '+x.hostname+'.');
+      if(x.estado=='negado')for(const it of x.instalados||[]){const bd=botaoDesinstalar(x.inv_id,x.hostname,it,d.reinicio_liberado,()=>telaPrograma(pid));if(bd)acoes=[...acoes,' ',bd]}
       tb.append(el('tr',{},
         el('td',{},el('a',{href:'#/saude/'+x.inv_id,title:'abrir o PC',style:'color:var(--pri-ll)',text:x.hostname})),
         el('td',{class:'mut',text:x.setor||'-'}),
@@ -1638,7 +1655,10 @@ async function telaSaudePC(id){
   const qa=el('input',{placeholder:'🔍 programa, fabricante...',value:estado.appBusca||''}),ta=el('tbody');
   const nNP=d.apps.filter(a=>!a.permitido).length,nAg=d.apps.filter(a=>a.estado=='aguardando').length;
   const soNP=el('label',{class:'peq',style:'display:flex;gap:6px;align-items:center'},el('input',{type:'checkbox',checked:!!estado.appSoNP,style:'min-width:0;margin-left:0'}),'so os negados e aguardando ('+nNP+')');
-  const permissao=a=>{
+  const permissao=a=>{const s=permissao0(a);
+    if(a.estado=='negado'&&a.desinstalar!==undefined){const bd=botaoDesinstalar(id,d.hostname,a,d.reinicio_liberado,()=>telaSaudePC(id));if(bd)s.append(' ',bd)}
+    return s};
+  const permissao0=a=>{
     const b=(txt,tit,fn)=>{const x=el('button',{class:'l',title:tit,text:txt});x.onclick=async ev=>{ev.stopPropagation();x.disabled=true;try{await fn();telaSaudePC(id)}catch(e){toast(e.message,true);x.disabled=false}};return x};
     if(a.programa_id==null)return el('span',{class:'mut',text:'-'});
     const v313=a.excecao!==undefined;   // servidor v3.13: excecao do PC, do setor e regra geral
@@ -1662,6 +1682,8 @@ async function telaSaudePC(id){
   const apps=el('div',{class:'card'},el('h2',{},'Programas instalados ',el('span',{class:'mut peq',text:d.apps.length+' programas · '+(nNP?(nNP-nAg?(nNP-nAg)+' negado(s)':'')+(nNP-nAg&&nAg?', ':'')+(nAg?nAg+' aguardando definicao':''):'todos permitidos')+' · sem atualizacoes do Windows'}),el('span',{class:'dir'},el('a',{href:'/programas.csv?id='+id},el('button',{class:'l',text:'⬇ Excel (CSV)'})))),
     el('div',{class:'barra'},qa,soNP),el('div',{class:'tw',style:'max-height:520px;overflow:auto'},el('table',{},el('thead',{},el('tr',{},...['Programa','Versao','Fabricante','Permissao','Instalado em','Para','Visto desde'].map(t=>el('th',{text:t})))),ta)),
     d.excecoes_pc?blocoExcecoesPC(d,id):null);
+  const cmdsDs=(d.comandos||[]).filter(ehDesinst);
+  if(cmdsDs.length)apps.append(el('div',{class:'gtit',text:'Pedidos de desinstalacao neste PC'}),el('div',{class:'tw'},el('table',{},cabComandos(false,'Programa'),el('tbody',{},...cmdsDs.map(c=>linhaComando(c,false))))));
   const evs=el('div',{class:'card'},el('h2',{},'Historico de programas',el('span',{class:'mut peq',text:'instalados, atualizados e removidos neste PC'})));
   if(!d.eventos_apps.length)evs.append(el('p',{class:'mut peq',text:'Nenhuma mudanca desde a primeira lista'+(d.apps.length?' (vista em '+dd(d.apps.reduce((a,b)=>a.visto_desde<b.visto_desde?a:b).visto_desde)+').':'.')}));
   for(const e of d.eventos_apps)evs.append(linhaEvento(e,false));

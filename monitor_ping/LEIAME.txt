@@ -1,4 +1,4 @@
-MONITOR DE FILIAIS v3.13 (07/12/2026)
+MONITOR DE FILIAIS v3.14 (07/12/2026)
 ====================================
 
 O que faz
@@ -492,6 +492,47 @@ So classifica (Saude, avisos, Auditoria): nao bloqueia o programa no PC.
     neste PC" e trata "aguardando definicao" como negado. Antes de voltar,
     tire essas excecoes (aba Excecoes).
 
+DESINSTALAR PROGRAMA NEGADO PELO PAINEL (v3.14, agente 1.6)
+----------------------------------------------------------
+Botao "Desinstalar" na Saude dos PCs > PC > Programas instalados (coluna
+Permissao) e na ficha do programa (linha do PC). Um PC por vez.
+  - So aparece para programa NEGADO naquele PC (regra geral, do setor ou do
+    PC). Permitido e aguardando definicao nao tem o botao, e o servidor
+    recusa o pedido.
+  - So funciona com usuario e senha no painel ([web] usuario e senha no
+    config.ini), igual ao reinicio de servico: fica registrado quem pediu.
+  - So desinstala o que sai sem ninguem no PC:
+      MSI: msiexec /x {codigo} /qn /norestart;
+      outros: o comando silencioso que o proprio programa informa ao Windows.
+    Programa que so desinstala com janela, ou instalado so para um usuario
+    (Teams, Zoom de perfil), fica com o botao desligado e o motivo ao passar
+    o mouse: precisa desinstalar no PC.
+  - O servidor manda ao PC so o NOME e a VERSAO; o comando de desinstalacao
+    sai do registro do proprio PC, nunca do servidor.
+  - NUNCA reinicia o PC. Se o desinstalador pedir reinicio (codigo 3010 ou
+    1641), o resultado fica "desinstalado; falta reiniciar o PC".
+  - O PC busca o pedido no proximo envio (ate 15 min). Prazo do desinstalador:
+    4 min (a tarefa do agente tem limite de 10 min); passou, o agente encerra
+    o desinstalador e devolve erro. Depois espera ate 60 s o programa sair da
+    lista do Windows; se nao sair, devolve erro ("confira no PC").
+  - Uma desinstalacao por vez em cada PC: com dois pedidos, o segundo vai no
+    envio seguinte.
+  - Antes de entregar ao PC o servidor confere de novo: se o programa ja saiu
+    do PC ou deixou de ser negado, o pedido e cancelado (nada e feito).
+  - Pedido nao buscado em 1 h expira; buscado e sem resultado em 30 min fica
+    "sem resposta" (igual ao reinicio de servico). PC desligado no meio da
+    desinstalacao: na volta aparece "o agente foi encerrado durante a
+    desinstalacao; confira no PC".
+  - Acompanhamento: "Pedidos de desinstalacao neste PC" no cartao Programas
+    instalados (situacao e resultado). Registro na Auditoria (categoria
+    programas, "Desinstalacao de X": quem pediu, de qual IP, quando e o
+    resultado) e no monitor.log. A lista nova de programas vai na mesma hora.
+  - Nao impede reinstalar: se o usuario instalar de novo, o aviso de
+    programa negado volta.
+  - Agente: o 1.6 chega sozinho pela atualizacao automatica (copiar o
+    agentegente.ps1 novo para a pasta do servidor). PC ainda no 1.5:
+    botao desligado ("precisa do agente 1.6").
+
 INVENTARIO GERAL E TIPOS DE DISPOSITIVO (v3.12)
 -----------------------------------------------
 A aba Inventario mostra tudo o que esta cadastrado: os dispositivos das
@@ -595,6 +636,8 @@ Arquivos
                          por setor: sigla, programa, permitido)
                          programas.aguardando (1 = aguardando definicao),
                          pc_apps_eventos.nao_permitido = 2 (aguardando)
+  (no monitor.db, v3.14) pc_apps.remover ('msi', 'silencioso' ou vazio),
+                         pc_comandos.versao (pedido de desinstalacao)
   agente_certificado.pem / agente_chave.pem
                          certificado HTTPS dos agentes (criado sozinho; se
                          apagar, um novo e gerado e os PCs param de enviar

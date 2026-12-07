@@ -308,7 +308,7 @@ body.tv #alarme{top:0}
 <div id="splash"><img alt="" class="logo"><span>Monitor de Filiais</span></div>
 <header>
   <div class="marca" onclick="location.hash='#/'"><img alt="QLD" class="logo"><div><b>Monitor de Filiais</b><small id="ver">QLD</small></div></div>
-  <nav><a href="#/" data-r="geral">Visao geral</a><a href="#/mapa" data-r="mapa">Mapa</a><a href="#/relatorio" data-r="relatorio">Relatorio</a><a href="#/inventario" data-r="inventario">Inventario</a><a href="#/saude" data-r="saude">Saude dos PCs</a><a href="#/auditoria" data-r="auditoria">Auditoria</a><a href="#/cadastro" data-r="cadastro">Cadastro</a></nav>
+  <nav><a href="#/" data-r="geral">Visao geral</a><a href="#/mapa" data-r="mapa">Mapa</a><a href="#/relatorio" data-r="relatorio">Relatorio</a><a href="#/inventario" data-r="inventario">Inventario</a><a href="#/saude" data-r="saude">Saude dos PCs</a><a href="#/auditoria" data-r="auditoria">Auditoria</a><a href="#/programas" data-r="programas">Programas</a><a href="#/cadastro" data-r="cadastro">Cadastro</a></nav>
   <div class="dir">
     <span id="anel" title="proxima atualizacao"></span>
     <span id="relogio"></span>
@@ -586,7 +586,8 @@ async function telaGeral(){
         el('div',{class:abaixo?'r':null},el('b',{text:abaixo}),el('span',{text:'abaixo da meta no mes'})),
         el('div',{},el('b',{text:todos.length}),el('span',{text:'dispositivos monitorados'})),
         el('div',{style:'cursor:pointer',onclick:()=>{estado.invTipo='PC';location.hash='#/inventario'}},el('b',{text:nPCs}),el('span',{text:'PCs no inventario'})),
-        el('div',{class:d.pcs_nao_permitido?'r':null,style:'cursor:pointer',title:'PCs com algum programa fora da lista de permitidos (Cadastro > Programas). Clique para ver.',onclick:()=>{estado.saudeFiltro='prog';location.hash='#/saude'}},el('b',{text:d.pcs_nao_permitido||0}),el('span',{text:'PCs com programa nao permitido'})),
+        el('div',{class:d.pcs_nao_permitido?'r':null,style:'cursor:pointer',title:'PCs com algum programa negado (menu Programas). Clique para ver.',onclick:()=>{estado.saudeFiltro='prog';location.hash='#/saude'}},el('b',{text:d.pcs_nao_permitido||0}),el('span',{text:'PCs com programa negado'})),
+        d.programas_aguardando!=null?el('div',{style:'cursor:pointer'+(d.programas_aguardando?';color:var(--amb)':''),title:'programas que entraram no catalogo e ainda nao foram definidos como permitido ou negado. Clique para definir.',onclick:()=>{estado.progAba='cat';estado.progFiltro='ag';location.hash='#/programas'}},el('b',{text:d.programas_aguardando}),el('span',{text:'programas aguardando definicao'})):null,
         ...(d.saude&&d.saude.monitorados?[el('div',{style:'cursor:pointer',title:'discos acima de '+fmt(80,0)+'% (atencao) ou 90% (critico); clique para ver',onclick:()=>{estado.saudeFiltro='disco';location.hash='#/saude'}},el('b',{style:d.saude.criticos?'color:var(--sec-l)':d.saude.atencao?'color:var(--amb)':null,text:d.saude.criticos+d.saude.atencao}),el('span',{text:'PCs com disco quase cheio'}))]:[])))));
   // filtros
   const filtros=[['todas','Todas',F.length],['fora','Sem link',nFora],['falhando','Falhando',nFal],['perda','Com perda',comPerda],['meta','Abaixo da meta',abaixo],['disp','Com dispositivo fora',F.filter(f=>f.dispositivos.some(x=>x.ativo&&x.status!='OK'&&!ehPC(x))).length]];
@@ -1150,7 +1151,7 @@ function linhaAuditoria(x,comPC){
   return el('div',{class:'evt'},el('span',{class:'mut',style:'min-width:86px',text:dh(x.ts)}),
     el('span',{class:'tag',style:'border-color:'+COR_CAT[x.categoria]+';color:'+COR_CAT[x.categoria],text:NOME_CAT[x.categoria]||x.categoria}),
     comPC?el('a',{href:'#/saude/'+x.inv_id,style:'min-width:110px;color:var(--pri-ll)',text:x.hostname}):null,
-    el('span',{},el('b',{text:x.campo+': '}),el('span',{text:textoAuditoria(x)})));
+    el('span',{},el('b',{text:x.campo+': '}),el('span',{text:textoAuditoria(x)}),tagHoje(x.situacao_hoje)));
 }
 function blocoAuditoriaPC(i){
   const box=el('div',{style:'margin-top:14px'},el('div',{class:'gtit',text:'Historico de alteracoes'}),el('p',{class:'mut peq',text:'carregando...'}));
@@ -1176,7 +1177,7 @@ async function telaAuditoria(){
   const csv=el('a',{},el('button',{class:'p',text:'⬇ Excel (CSV)'}));
   function desenhar(){
     const q=(estado.audBusca||'').trim().toLowerCase();
-    const L=I.filter(x=>!q||[x.hostname,x.filial,x.campo,x.antes,x.depois].some(v=>(v||'').toLowerCase().includes(q)));
+    const L=I.filter(x=>!q||[x.hostname,x.filial,x.campo,x.antes,x.depois,x.situacao_hoje].some(v=>(v||'').toLowerCase().includes(q)));
     info.textContent=L.length+' alteracao(oes)'+(d.total>I.length?' (mostrando as '+I.length+' mais novas de '+d.total+')':'');
     csv.href='/auditoria.csv?dias='+dias+(cat?'&categoria='+cat:'')+(q?'&q='+encodeURIComponent(q):'');
     lista.replaceChildren(...L.slice(0,500).map(x=>linhaAuditoria(x,true)));
@@ -1227,7 +1228,8 @@ async function telaSaude(){
     ['ram','RAM elevada (>'+fmt(L.ram_atencao,0)+'%)',R.ram_alta,x=>x.ram&&x.ram.nivel!='ok'],
     ['proc','Processo excessivo',R.processos,x=>x.processos.some(p=>p.excessivo)],
     ['serv','Servico parado',R.servicos||0,x=>(x.servicos_parados||[]).length>0],
-    ['prog','Programa nao permitido',R.nao_permitidos||0,x=>x.nao_permitidos>0],
+    ['prog','Programa negado',R.nao_permitidos||0,x=>x.nao_permitidos>0],
+    ['aguard','Programa aguardando definicao',R.aguardando||0,x=>x.aguardando>0],
     ['sem','Sem dados',R.sem_dados,x=>x.nivel=='sem_dados']];
   const fsel=F.find(f=>f[0]==filtro)||F[0];
   const filiais=[...new Map(I.filter(i=>i.filial_id).map(i=>[i.filial_id,i.filial])).entries()].sort((a,b)=>a[1].localeCompare(b[1]));
@@ -1242,7 +1244,7 @@ async function telaSaude(){
       const top=x.processos[0];
       tb.append(el('tr',{class:'clic',onclick:()=>location.hash='#/saude/'+x.id},
         el('td',{},nvTag(x.nivel)),
-        el('td',{},el('b',{text:x.hostname}),(x.servicos_parados||[]).length?el('span',{class:'tag r',title:'inicio automatico e nao esta rodando: '+x.servicos_parados.map(s=>s.exibicao||s.nome).join(', '),text:'servico parado'}):null,x.nao_permitidos?el('span',{class:'tag a',title:'fora da lista de permitidos: '+x.nao_permitidos_nomes.join(', ')+(x.nao_permitidos>x.nao_permitidos_nomes.length?' ...':''),text:'programa nao permitido ('+x.nao_permitidos+')'}):null,el('small',{style:'display:block'},celUsuario(x))),
+        el('td',{},el('b',{text:x.hostname}),(x.servicos_parados||[]).length?el('span',{class:'tag r',title:'inicio automatico e nao esta rodando: '+x.servicos_parados.map(s=>s.exibicao||s.nome).join(', '),text:'servico parado'}):null,x.nao_permitidos?el('span',{class:'tag r',title:'negados: '+x.nao_permitidos_nomes.join(', ')+(x.nao_permitidos>x.nao_permitidos_nomes.length?' ...':''),text:'programa negado ('+x.nao_permitidos+')'}):null,x.aguardando?el('span',{class:'tag a',title:'aguardando definicao: '+x.aguardando_nomes.join(', ')+(x.aguardando>x.aguardando_nomes.length?' ...':''),text:'aguardando definicao ('+x.aguardando+')'}):null,el('small',{style:'display:block'},celUsuario(x))),
         el('td',{},x.filial?el('span',{text:x.filial}):el('span',{class:'mut',text:'sem filial'})),
         el('td',{},...(x.volumes.length?x.volumes.map(v=>barraUso(v.pct,v.nivel,v.letra,gbTxt(v.livre_gb)+' livres de '+gbTxt(v.total_gb))):[el('span',{class:'mut',text:'-'})])),
         el('td',{},x.ram?barraUso(x.ram.pct,x.ram.nivel,null,'de '+mbTxt(x.ram.total_mb)):el('span',{class:'mut',text:'-'}),x.ram&&x.ram.media_1h!=null?el('small',{class:'mut',text:'media 1h: '+fmt(x.ram.media_1h,0)+'%'}):null),
@@ -1305,7 +1307,7 @@ function linhaEvento(e,comPC){
   const v=e.tipo=='atualizado'?(e.versao_antes||'?')+' → '+(e.versao||'?'):e.tipo=='removido'?e.versao_antes:e.versao;
   return el('div',{class:'evt'},el('span',{class:'mut',style:'min-width:86px',text:dh(e.ts)}),el('span',{class:'tipo '+e.tipo,text:e.tipo}),
     comPC?el('a',{href:'#/saude/'+e.inv_id,style:'min-width:110px;color:var(--pri-ll)',text:e.hostname}):null,
-    el('span',{},el('b',{text:e.nome}),v?el('span',{class:'mut',text:' '+v}):null,e.nao_permitido?el('span',{class:'tag r',title:'instalado sem estar na lista de permitidos',text:'nao permitido'}):null));
+    el('span',{},el('b',{text:e.nome}),v?el('span',{class:'mut',text:' '+v}):null,e.nao_permitido==2?el('span',{class:'tag a',title:'instalado quando o programa ainda aguardava definicao',text:'aguardando definicao'}):e.nao_permitido?el('span',{class:'tag r',title:'instalado quando estava negado para este PC',text:'negado'}):null,tagHoje(e.situacao_hoje)));
 }
 async function buscarProgramas(q,box){
   q=(q||'').trim();if(q.length<2){box.replaceChildren(el('p',{class:'mut peq',text:'Digite pelo menos 2 letras do nome do programa ou do fabricante.'}));return}
@@ -1380,41 +1382,183 @@ async function cartaoTipos(){
 }
 // v3.11: lista de programas permitidos. O catalogo se monta sozinho com o que os agentes encontram
 // (nome sem versao + fabricante); programa novo entra como nao permitido.
+// v3.13: regra de um programa num PC = excecao do PC; senao excecao do setor (sigla do nome do PC); senao regra geral.
+// Regra geral: aguardando definicao (programa novo) / permitido / negado. "Com excecao" = marca: algum setor ou PC
+// com regra diferente. So classifica, nao bloqueia.
+const EST={aguardando:['aguardando definicao','tag a'],permitido:['permitido','tag'],negado:['negado','tag r']};
+const tagEst=(e,suf)=>el('span',{class:(EST[e]||EST.negado)[1],text:(EST[e]||EST.negado)[0]+(suf||'')});
+const tagRegra=(permitido,suf)=>tagEst(permitido?'permitido':'negado',suf===true?' neste PC':suf);
+const txtRegra=p=>p?'permitido':'negado';
+const sufOrigem=x=>x.origem=='pc'?' neste PC':x.origem=='setor'?' no setor '+x.setor:'';
+const regraDe=x=>x.regra||(x.aguardando?'aguardando':x.permitido?'permitido':'negado');
+const SIT={aguardando:['Aguardando definicao','tag a'],permitido:['Permitido','tag'],negado:['Negado','tag r']};
+const tagSit=(k,n)=>el('span',{style:'white-space:nowrap'},el('span',{class:(SIT[k]||SIT.negado)[1],text:(SIT[k]||SIT.negado)[0]}),n?el('small',{style:'color:var(--amb);margin-left:6px',text:'com excecao'+(n>1?' ('+n+')':'')}):null);
+const tagHoje=t=>t?el('span',{class:'tag'+(t.includes('negado')?' r':t.includes('aguardando')?' a':''),title:'regra de hoje para este programa neste PC (o aviso e de quando foi instalado e nao muda)',text:t}):null;
+const excecaoPC=(inv_id,programa_id,excecao)=>api('POST','/api/programas/pc',{inv_id,programa_id,excecao,permitido:excecao=='permitido'});
+const excecaoSetor=(setor,programa_id,excecao)=>api('POST','/api/programas/setor',{setor,programa_id,excecao});
+const definir=(ids,situacao)=>api('POST','/api/programas/permitir',{ids,situacao,permitido:situacao=='permitido'});
+const TXT_DEF={permitido:'permitido(s) para todos os PCs',negado:'negado(s) para todos os PCs',aguardando:'de volta para aguardando definicao'};
+async function telaProgramas(){app.replaceChildren(await cartaoProgramas())}
 async function cartaoProgramas(){
   let d;try{d=await api('GET','/api/programas/catalogo')}catch(e){return el('div',{class:'card',text:'Programas: '+e.message+(e.message=='nao encontrado'?' (o monitor ainda roda a versao antiga: Cadastro > Encerrar monitor e aguarde ate 5 min)':'')})}
-  const R=d.resumo,filtro=estado.progFiltro||'nao',tb=el('tbody'),cont=el('span',{class:'mut peq'});
+  const R=d.resumo,aba=estado.progAba||'cat',nExc=(R.excecoes||0)+(R.excecoes_setor||0);
+  const abas=el('div',{class:'seg'},...[['cat','Catalogo ('+R.total+')'],['exc','Excecoes ('+nExc+')']].map(([k,t])=>el('button',{class:aba==k?'at':null,text:t,onclick:()=>{estado.progAba=k;rota()}})));
+  const corpo=aba=='exc'?await corpoExcecoes():corpoCatalogo(d);
+  return el('div',{class:'card'},el('h2',{},'Programas: aguardando, permitidos e negados',el('span',{class:'mut peq',text:'catalogo montado sozinho com o que os agentes encontram (nome sem a versao + fabricante) · programa novo entra como aguardando definicao · so classifica, nao bloqueia · sem som'}),el('span',{class:'dir'},abas)),
+    el('p',{class:'peq',style:'margin:0 0 10px',text:R.total+' programa(s) no catalogo · '+(R.sit_aguardando||0)+' aguardando definicao · '+(R.sit_permitido??R.permitidos)+' permitido(s) · '+(R.sit_negado??R.nao_permitidos)+' negado(s) · '+(R.com_excecao||0)+' com excecao · PCs com programa: '+(R.pcs_com_aguardando||0)+' aguardando, '+R.pcs_com_nao_permitido+' negado. Excecao por setor (sigla do nome do PC, ex.: NOTE004010-TI = setor TI) ou por PC: clique no programa.'}),
+    ...corpo);
+}
+function corpoCatalogo(d){
+  const tb=el('tbody'),cont=el('span',{class:'mut peq'});
+  const FIL={ag:['Aguardando definicao',x=>x.situacao=='aguardando'],sim:['Permitidos',x=>x.situacao=='permitido'],neg:['Negados',x=>x.situacao=='negado'],exc:['Com excecao',x=>x.com_excecao],todos:['Todos',()=>true]};
+  const filtro=FIL[estado.progFiltro]?estado.progFiltro:'ag';
   const busca=el('input',{placeholder:'🔍 programa, fabricante, versao...',value:estado.catBusca||'',style:'max-width:300px'});
-  const lote=el('button',{class:'p'});
-  const fch=(k,txt,n)=>el('span',{class:'fchip'+(filtro==k?' at':''),onclick:()=>{estado.progFiltro=k;rota()}},txt,el('b',{text:n}));
+  const lote=el('span',{style:'margin-left:auto;display:flex;gap:6px'});
+  const fch=k=>el('span',{class:'fchip'+(filtro==k?' at':''),onclick:()=>{estado.progFiltro=k;rota()}},FIL[k][0],el('b',{text:d.itens.filter(FIL[k][1]).length}));
   const lista=()=>{const q=(estado.catBusca||'').trim().toLowerCase();
-    return d.itens.filter(x=>(filtro=='todos'||(filtro=='nao'?!x.permitido:x.permitido))&&(!q||[x.base,x.fabricante,...x.nomes,...x.versoes].join(' ').toLowerCase().includes(q)))};
-  const mudar=async(ids,permitido)=>{const r=await api('POST','/api/programas/permitir',{ids,permitido});toast(r.alterados+' programa(s) '+(permitido?'permitido(s) para todos os PCs.':'deixaram de ser permitidos.'));rota()};
+    return d.itens.filter(x=>FIL[filtro][1](x)&&(!q||[x.base,x.fabricante,...x.nomes,...x.versoes].join(' ').toLowerCase().includes(q)))};
+  const mudar=async(ids,sit)=>{const r=await definir(ids,sit);toast(r.alterados+' programa(s) '+TXT_DEF[sit]+'. As excecoes continuam valendo.');rota()};
+  const botao=(txt,ids,sit,cls)=>{const b=el('button',{class:cls||'l',text:txt});b.onclick=async()=>{b.disabled=true;try{await mudar(ids,sit)}catch(e){toast(e.message,true);b.disabled=false}};return b};
   function desenhar(){
     const L=lista();tb.replaceChildren();
     for(const x of L.slice(0,500)){
-      const b=el('button',{class:'l',text:x.permitido?'Retirar permissao':'Permitir'});
-      b.onclick=async()=>{b.disabled=true;try{await mudar([x.id],!x.permitido)}catch(e){toast(e.message,true);b.disabled=false}};
+      const ex=[x.excecoes?x.excecoes+' PC(s)':null,x.excecoes_setor?x.excecoes_setor+' setor(es)':null].filter(Boolean).join(' · ');
+      const acoes=x.situacao=='aguardando'?[botao('Permitir',[x.id],'permitido'),' ',botao('Negar',[x.id],'negado')]
+        :[botao(x.situacao=='permitido'?'Negar':'Permitir',[x.id],x.situacao=='permitido'?'negado':'permitido'),' ',botao('↺',[x.id],'aguardando')];
+      if(x.situacao!='aguardando')acoes[2].title='voltar para aguardando definicao';
       tb.append(el('tr',{},
-        el('td',{},el('b',{text:x.base}),el('small',{class:'mut',style:'display:block',title:x.nomes.join('\n'),text:x.versoes.length?'versoes: '+x.versoes.join(', '):'nao esta instalado agora'})),
+        el('td',{},el('a',{href:'#/programa/'+x.id,title:'abrir a ficha: setores, PCs e excecoes',style:'color:var(--pri-ll)'},el('b',{text:x.base})),el('small',{class:'mut',style:'display:block',title:x.nomes.join('\n'),text:x.versoes.length?'versoes: '+x.versoes.join(', '):'nao esta instalado agora'})),
         el('td',{class:'mut',text:x.fabricante||'(sem fabricante)'}),
-        el('td',{class:'n',title:x.excecoes?x.excecoes+' PC(s) com permissao so para ele':'',text:x.pcs+(x.excecoes?' ('+x.excecoes+' so neste PC)':'')}),
-        el('td',{},x.permitido?el('span',{class:'tag',text:'permitido'}):el('span',{class:'tag a',text:'nao permitido'})),
+        el('td',{class:'n',text:x.pcs}),
+        el('td',{},tagSit(x.situacao,x.com_excecao?x.diferentes:0)),
+        el('td',{},ex?el('a',{href:'#/programa/'+x.id,style:'color:var(--pri-ll)',text:ex}):el('span',{class:'mut',text:'-'})),
         el('td',{class:'mut',text:dd(x.primeiro_visto)}),
-        el('td',{style:'text-align:right'},b)));
+        el('td',{style:'text-align:right;white-space:nowrap'},...acoes)));
     }
-    if(!L.length)tb.append(el('tr',{},el('td',{colspan:6,class:'mut',text:d.itens.length?'Nenhum programa neste filtro.':'O catalogo ainda esta vazio: ele se monta com a lista de programas que os agentes mandam.'})));
+    if(!L.length)tb.append(el('tr',{},el('td',{colspan:7,class:'mut',text:d.itens.length?'Nenhum programa neste filtro.':'O catalogo ainda esta vazio: ele se monta com a lista de programas que os agentes mandam.'})));
     cont.textContent=L.length+' programa(s)'+(L.length>500?' (mostrando 500)':'');
-    const alvo=L.filter(x=>filtro=='sim'?x.permitido:!x.permitido);
-    lote.style.display=filtro=='todos'||!alvo.length?'none':'';
-    lote.textContent=filtro=='sim'?'Retirar a permissao dos '+alvo.length+' listados':'Permitir os '+alvo.length+' listados';
-    lote.onclick=async()=>{const sim=filtro!='sim';if(!confirm((sim?'Permitir para TODOS os PCs os ':'Retirar a permissao dos ')+alvo.length+' programa(s) listados'+(estado.catBusca?' (busca: '+estado.catBusca+')':'')+'?'))return;
-      lote.disabled=true;try{await mudar(alvo.map(x=>x.id),sim)}catch(e){toast(e.message,true);lote.disabled=false}};
+    const conf=(sit)=>async ev=>{const b=ev.target;if(!confirm((sit=='permitido'?'Permitir':'Negar')+' para TODOS os PCs os '+L.length+' programa(s) listados'+(estado.catBusca?' (busca: '+estado.catBusca+')':'')+'? As excecoes por setor e por PC continuam valendo.'))return;
+      b.disabled=true;try{await mudar(L.map(x=>x.id),sit)}catch(e){toast(e.message,true);b.disabled=false}};
+    lote.replaceChildren(...(!L.length||filtro=='exc'||filtro=='todos'?[]:[
+      filtro!='sim'?el('button',{class:'p',text:'Permitir os '+L.length+' listados',onclick:conf('permitido')}):null,
+      filtro!='neg'?el('button',{class:filtro=='ag'?'l':'p',text:'Negar os '+L.length+' listados',onclick:conf('negado')}):null].filter(Boolean)));
   }
   busca.oninput=()=>{estado.catBusca=busca.value;desenhar()};desenhar();
-  return el('div',{class:'card'},el('h2',{},'Programas: lista de permitidos',el('span',{class:'mut peq',text:'montada sozinha com o que os agentes encontram (nome sem a versao + fabricante) · programa novo entra como nao permitido · sem som'})),
-    el('p',{class:'peq',style:'margin:0 0 10px',text:R.total+' programa(s) no catalogo · '+R.permitidos+' permitido(s) · '+R.nao_permitidos+' nao permitido(s) · '+R.pcs_com_nao_permitido+' PC(s) com programa nao permitido. Permitir so em um PC: Saude dos PCs > PC > Programas instalados.'}),
-    el('div',{class:'barra'},fch('nao','Nao permitidos',R.nao_permitidos),fch('sim','Permitidos',R.permitidos),fch('todos','Todos',R.total),busca,cont,el('span',{style:'margin-left:auto'},lote)),
-    el('div',{class:'tw',style:'max-height:520px;overflow:auto'},el('table',{},el('thead',{},el('tr',{},...['Programa','Fabricante','PCs','Situacao','Visto desde',''].map(x=>el('th',{text:x})))),tb)));
+  return [el('div',{class:'barra'},...Object.keys(FIL).map(fch),busca,cont,lote),
+    el('div',{class:'tw',style:'max-height:520px;overflow:auto'},el('table',{},el('thead',{},el('tr',{},...['Programa','Fabricante','PCs','Situacao','Excecoes','Visto desde','Definir para todos'].map(x=>el('th',{text:x})))),tb))];
+}
+async function corpoExcecoes(){
+  let d;try{d=await api('GET','/api/programas/excecoes')}catch(e){return [el('p',{class:'msg',text:'Excecoes: '+e.message+(e.message=='nao encontrado'?' (o monitor ainda roda a versao antiga: Cadastro > Encerrar monitor e aguarde ate 5 min)':'')})]}
+  const R=d.resumo,tb=el('tbody'),cont=el('span',{class:'mut peq'}),chips=el('span',{style:'display:contents'});
+  const linhas=[...(d.setores||[]).map(x=>({...x,tipo:'setor'})),...d.itens.map(x=>({...x,tipo:'pc'}))];
+  const busca=el('input',{placeholder:'🔍 programa, fabricante, PC, setor, versao...',value:estado.excBusca||'',style:'max-width:280px'});
+  const fils=[...new Set(d.itens.map(x=>x.filial||'-'))].sort(),sets=[...new Set(linhas.map(x=>x.setor||'-'))].sort();
+  const selF=el('select',{},el('option',{value:'',text:'Todas as filiais'}),...fils.map(n=>el('option',{value:n,text:n=='-'?'(sem filial)':n,selected:estado.excFilial==n})));
+  const selS=el('select',{},el('option',{value:'',text:'Todos os setores'}),...sets.map(n=>el('option',{value:n,text:n=='-'?'(sem setor)':'Setor '+n,selected:estado.excSetor==n})));
+  const FIL={todas:['Todas',()=>true],setor:['Por setor',x=>x.tipo=='setor'],pc:['Por PC',x=>x.tipo=='pc'],sim:['Permitido',x=>x.permitido],nao:['Negado',x=>!x.permitido],ag:['Programa aguardando',x=>regraDe(x)=='aguardando'],sobra:['Iguais a regra geral',x=>x.sem_efeito],naoinst:['Nao instalado',x=>!x.instalado]};
+  function desenhar(){
+    const f=FIL[estado.excFiltro]?estado.excFiltro:'todas',q=(estado.excBusca||'').trim().toLowerCase(),fil=estado.excFilial||'',st=estado.excSetor||'';
+    const base=linhas.filter(x=>(!fil||(x.tipo=='pc'&&(x.filial||'-')==fil))&&(!st||(x.setor||'-')==st)&&(!q||[x.base,x.fabricante,x.hostname,x.filial,x.setor,...(x.nomes||[]),...(x.versoes||[])].join(' ').toLowerCase().includes(q)));
+    chips.replaceChildren(...Object.entries(FIL).map(([k,[t,fn]])=>{const n=base.filter(fn).length;return (k=='sobra'||k=='naoinst'||k=='ag')&&!n&&f!=k?null:el('span',{class:'fchip'+(f==k?' at':''),onclick:()=>{estado.excFiltro=k;desenhar()}},t,el('b',{text:n}))}).filter(Boolean));
+    const L=base.filter(FIL[f][1]);tb.replaceChildren();
+    for(const x of L.slice(0,1000)){
+      const onde=x.tipo=='setor'?'o setor '+x.setor:'o PC '+x.hostname,rg=regraDe(x);
+      const rm=el('button',{class:'l',text:'Remover',title:'tirar a excecao: volta para a regra geral ('+EST[rg][0]+')'});
+      rm.onclick=async()=>{if(!confirm('Tirar a excecao de '+x.base+' n'+onde+'?\nVolta para a regra geral: '+EST[rg][0]+(x.tipo=='pc'&&x.setor?' (ou a do setor '+x.setor+', se houver).':'.')))return;
+        rm.disabled=true;try{await (x.tipo=='setor'?excecaoSetor(x.setor,x.programa_id,''):excecaoPC(x.inv_id,x.programa_id,''));toast('Excecao retirada: '+x.base+' n'+onde+'.');rota()}catch(e){toast(e.message,true);rm.disabled=false}};
+      tb.append(el('tr',{},
+        el('td',{},el('a',{href:'#/programa/'+x.programa_id,title:'abrir a ficha do programa',style:'color:var(--pri-ll)'},el('b',{text:x.base}))),
+        el('td',{class:'mut',text:x.fabricante||'(sem fabricante)'}),
+        x.tipo=='setor'?el('td',{},el('b',{text:'Setor '+x.setor}),el('small',{class:'mut',style:'display:block',text:x.pcs+' PC(s) com essa sigla'}))
+          :el('td',{},el('a',{href:'#/saude/'+x.inv_id,title:'abrir o PC',style:'color:var(--pri-ll)',text:x.hostname}),el('small',{class:'mut',style:'display:block',text:x.setor?'setor '+x.setor:'sem setor no nome'})),
+        el('td',{class:'mut',text:x.tipo=='pc'?(x.filial||'-'):'-'}),
+        x.tipo=='setor'?el('td',{class:x.instalado?null:'mut',text:x.instalado?'instalado em '+x.instalado+' de '+x.pcs+' PC(s)':'nao instalado'})
+          :el('td',{class:x.instalado?null:'mut',title:x.nomes.join('\n'),text:x.instalado?(x.versoes.join(', ')||'(sem versao)'):'nao instalado'}),
+        el('td',{},tagEst(rg)),
+        el('td',{},tagRegra(x.permitido,x.tipo=='pc'?true:' no setor'),x.sem_efeito?el('small',{class:'mut',style:'display:block',text:'igual a regra geral (nao muda nada hoje)'}):null),
+        el('td',{class:'mut',text:dd(x.criado_em)}),
+        el('td',{style:'text-align:right'},rm)));
+    }
+    if(!L.length)tb.append(el('tr',{},el('td',{colspan:9,class:'mut',text:linhas.length?'Nenhuma excecao neste filtro.':'Nenhuma excecao ainda. Para criar: clique num programa do Catalogo, ou na tela do PC em Saude dos PCs.'})));
+    cont.textContent=L.length+' excecao(oes)'+(L.length>1000?' (mostrando 1000)':'');
+  }
+  busca.oninput=()=>{estado.excBusca=busca.value;desenhar()};selF.onchange=()=>{estado.excFilial=selF.value;desenhar()};selS.onchange=()=>{estado.excSetor=selS.value;desenhar()};desenhar();
+  return [el('p',{class:'mut peq',style:'margin:0 0 8px',text:(R.setor||0)+' excecao(oes) por setor · '+R.total+' por PC ('+R.pcs+' PC(s)) · '+R.programas+' programa(s). Vale a do PC; senao a do setor; senao a regra geral. Atualizar a lista de programas do PC nao apaga excecao.'}),
+    el('div',{class:'barra'},chips,selS,selF,busca,cont),
+    el('div',{class:'tw',style:'max-height:560px;overflow:auto'},el('table',{},el('thead',{},el('tr',{},...['Programa','Fabricante','Onde','Filial','Versao encontrada','Regra geral','Excecao','Desde',''].map(x=>el('th',{text:x})))),tb))];
+}
+async function telaPrograma(pid){
+  let d;try{d=await api('GET','/api/programas/ficha/'+pid)}catch(e){app.replaceChildren(el('div',{class:'card'},el('b',{class:'msg',text:'Programa: '+e.message+(e.message=='nao encontrado'?' (o monitor ainda roda a versao antiga: Cadastro > Encerrar monitor e aguarde ate 5 min)':'')}),' ',el('a',{href:'#/programas'},'← Programas')));return}
+  const rg=regraDe(d),S=d.setores||[],excPC=d.pcs.filter(x=>x.excecao!=null),excS=S.filter(x=>x.excecao!=null),inst=d.pcs.filter(x=>x.instalado);
+  const igual=v=>rg==(v?'permitido':'negado');
+  const difs=excPC.filter(x=>!igual(x.excecao)).length+excS.filter(x=>!igual(x.excecao)).length;
+  const fazer=async(fn,ok,btn)=>{btn.disabled=true;try{await fn();toast(ok);telaPrograma(pid)}catch(e){toast(e.message,true);btn.disabled=false}};
+  const bGeral=(txt,sit,cls)=>{const b=el('button',{class:cls||'l',text:txt});b.onclick=()=>{if(confirm(txt+': '+d.base+'?\nAs excecoes por setor e por PC continuam valendo.'))fazer(()=>definir([d.id],sit),d.base+' '+TXT_DEF[sit].replace('(s)','')+'.',b)};return b};
+  const botoesGeral=rg=='aguardando'?[bGeral('Permitir para todos','permitido','p'),bGeral('Negar para todos','negado','p')]
+    :[bGeral(rg=='permitido'?'Negar para todos':'Permitir para todos',rg=='permitido'?'negado':'permitido'),bGeral('Voltar para aguardando','aguardando')];
+  const avisoIgual=v=>!igual(v=='permitido')||confirm('A regra geral hoje ja e "'+EST[rg][0]+'": essa excecao so faz diferenca se a regra geral mudar. Incluir mesmo assim?');
+  const opcoes=(rot)=>[['permitido','Permitir '+rot],['negado','Negar '+rot]].map(([v,t])=>el('option',{value:v,text:t,selected:rg=='permitido'?v=='negado':v=='permitido'}));
+  const botaoPara=(estadoAtual,rot,fn,okTxt,btnCls)=>{   // sem excecao: botoes para criar uma
+    const mk=v=>{const b=el('button',{class:'l',text:(v=='permitido'?'Permitir ':'Negar ')+rot});b.onclick=()=>fazer(()=>fn(v),okTxt(v),b);return b};
+    return estadoAtual=='aguardando'?[mk('permitido'),' ',mk('negado')]:[mk(estadoAtual=='permitido'?'negado':'permitido')]};
+  // ---- setores
+  const tbS=el('tbody');
+  for(const x of S){
+    let acoes;
+    if(x.excecao!=null){const b=el('button',{class:'l',text:'Tirar excecao'});b.onclick=()=>{if(confirm('Tirar a excecao de '+d.base+' no setor '+x.setor+'?\nOs PCs do setor voltam para a regra geral: '+EST[rg][0]+' (menos os que tem excecao propria).'))fazer(()=>excecaoSetor(x.setor,d.id,''),'Excecao do setor '+x.setor+' retirada.',b)};acoes=[b]}
+    else acoes=botaoPara(x.estado,'no setor',v=>excecaoSetor(x.setor,d.id,v),v=>d.base+' '+(v=='permitido'?'permitido':'negado')+' no setor '+x.setor+'.');
+    tbS.append(el('tr',{},el('td',{},el('b',{text:x.setor})),el('td',{class:'n',text:x.pcs}),el('td',{class:'n',text:x.instalado}),
+      el('td',{},tagEst(x.estado,x.excecao!=null?' no setor':''),x.excecao!=null?el('small',{class:'mut',style:'display:block',text:'excecao desde '+dd(x.criado_em)+(igual(x.excecao)?' · igual a regra geral':'')}):null),
+      el('td',{style:'text-align:right;white-space:nowrap'},...acoes)));
+  }
+  if(!S.length)tbS.append(el('tr',{},el('td',{colspan:5,class:'mut',text:'Nenhum PC com setor no nome ainda (padrao DESK/NOTE + 6 digitos + -SIGLA, ex.: NOTE004010-TI).'})));
+  const inpS=el('input',{placeholder:'sigla (ex. TI)',list:'setores_prog',style:'max-width:140px'}),selS=el('select',{},...opcoes('no setor')),msgS=el('span',{class:'msg'});
+  const fS=el('form',{class:'barra'},el('b',{class:'peq',text:'Incluir excecao de setor:'}),inpS,selS,el('button',{class:'p',text:'+ Incluir'}),msgS,el('datalist',{id:'setores_prog'},...S.filter(x=>x.excecao==null).map(x=>el('option',{value:x.setor,label:x.pcs+' PC(s)'}))));
+  fS.onsubmit=async ev=>{ev.preventDefault();msgS.textContent='';const st=inpS.value.trim().toUpperCase();if(!st){msgS.textContent='Digite a sigla do setor.';return}
+    if(!avisoIgual(selS.value))return;try{await excecaoSetor(st,d.id,selS.value);toast(d.base+' '+(selS.value=='permitido'?'permitido':'negado')+' no setor '+st+'.');telaPrograma(pid)}catch(e){msgS.textContent=e.message}};
+  // ---- PCs
+  const inpPC=el('input',{placeholder:'PC (nome)',list:'pcs_prog',style:'max-width:220px'}),selV=el('select',{},...opcoes('so neste PC')),msg=el('span',{class:'msg'});
+  const fAdd=el('form',{class:'barra'},el('b',{class:'peq',text:'Incluir excecao de PC:'}),inpPC,selV,el('button',{class:'p',text:'+ Incluir'}),msg,
+    el('datalist',{id:'pcs_prog'},...d.pcs.filter(x=>x.excecao==null).map(x=>el('option',{value:x.hostname,label:(x.filial||'sem filial')+(x.setor?' · setor '+x.setor:'')+(x.instalado?' · tem o programa':'')}))));
+  fAdd.onsubmit=async ev=>{ev.preventDefault();msg.textContent='';const nm=inpPC.value.trim().toLowerCase(),x=d.pcs.find(p=>(p.hostname||'').toLowerCase()==nm);
+    if(!x){msg.textContent='PC nao encontrado: escolha um da lista.';return}
+    if(!avisoIgual(selV.value))return;try{await excecaoPC(x.inv_id,d.id,selV.value);toast(d.base+' '+(selV.value=='permitido'?'permitido':'negado')+' so em '+x.hostname+'.');telaPrograma(pid)}catch(e){msg.textContent=e.message}};
+  const tb=el('tbody'),cont=el('span',{class:'mut peq'}),chips=el('span',{style:'display:contents'});
+  const busca=el('input',{placeholder:'🔍 PC, filial, setor, versao...',value:estado.fpBusca||'',style:'max-width:240px'});
+  const fils=[...new Set(d.pcs.map(x=>x.filial||'-'))].sort(),sets=[...new Set(d.pcs.map(x=>x.setor||'-'))].sort();
+  const selF=el('select',{},el('option',{value:'',text:'Todas as filiais'}),...fils.map(n=>el('option',{value:n,text:n=='-'?'(sem filial)':n,selected:estado.fpFilial==n})));
+  const selSt=el('select',{},el('option',{value:'',text:'Todos os setores'}),...sets.map(n=>el('option',{value:n,text:n=='-'?'(sem setor)':'Setor '+n,selected:estado.fpSetor==n})));
+  const FIL={rel:['Com o programa ou excecao',x=>x.instalado||x.origem!='geral'],inst:['Instalado',x=>x.instalado],exc:['Excecao do PC',x=>x.excecao!=null],np:['Instalado e negado',x=>x.instalado&&x.estado=='negado'],ag:['Instalado e aguardando',x=>x.instalado&&x.estado=='aguardando'],todos:['Todos os PCs',()=>true]};
+  function desenhar(){
+    const f=FIL[estado.fpFiltro]?estado.fpFiltro:'rel',q=(estado.fpBusca||'').trim().toLowerCase(),fil=estado.fpFilial||'',st=estado.fpSetor||'';
+    const base=d.pcs.filter(x=>(!fil||(x.filial||'-')==fil)&&(!st||(x.setor||'-')==st)&&(!q||[x.hostname,x.filial,x.setor,...x.nomes,...x.versoes].join(' ').toLowerCase().includes(q)));
+    chips.replaceChildren(...Object.entries(FIL).map(([k,[t,fn]])=>el('span',{class:'fchip'+(f==k?' at':''),onclick:()=>{estado.fpFiltro=k;desenhar()}},t,el('b',{text:base.filter(fn).length}))));
+    const L=base.filter(FIL[f][1]);tb.replaceChildren();
+    for(const x of L){
+      let acoes;
+      if(x.excecao!=null){const volta='regra '+(x.excecao_setor!=null?'do setor '+x.setor+' ('+(x.excecao_setor?'permitido':'negado')+')':'geral ('+EST[rg][0]+')');const b=el('button',{class:'l',text:'Tirar excecao',title:'o PC volta para a '+volta});b.onclick=()=>{if(confirm('Tirar a excecao de '+d.base+' no PC '+x.hostname+'?\nO PC volta para a '+volta+'.'))fazer(()=>excecaoPC(x.inv_id,d.id,''),'Excecao retirada: '+x.hostname+'.',b)};acoes=[b]}
+      else acoes=botaoPara(x.estado,'neste PC',v=>excecaoPC(x.inv_id,d.id,v),v=>d.base+' '+(v=='permitido'?'permitido':'negado')+' so em '+x.hostname+'.');
+      tb.append(el('tr',{},
+        el('td',{},el('a',{href:'#/saude/'+x.inv_id,title:'abrir o PC',style:'color:var(--pri-ll)',text:x.hostname})),
+        el('td',{class:'mut',text:x.setor||'-'}),
+        el('td',{class:'mut',text:x.filial||'-'}),
+        el('td',{class:x.instalado?null:'mut',title:x.nomes.join('\n'),text:x.instalado?(x.versoes.join(', ')||'(sem versao)'):'nao instalado'}),
+        el('td',{},tagEst(x.estado,sufOrigem(x)),x.origem=='pc'?el('small',{class:'mut',style:'display:block',text:'excecao do PC desde '+dd(x.criado_em)}):x.origem=='setor'?el('small',{class:'mut',style:'display:block',text:'pela excecao do setor'}):null),
+        el('td',{style:'text-align:right;white-space:nowrap'},...acoes)));
+    }
+    if(!L.length)tb.append(el('tr',{},el('td',{colspan:6,class:'mut',text:'Nenhum PC neste filtro.'})));
+    cont.textContent=L.length+' PC(s)';
+  }
+  busca.oninput=()=>{estado.fpBusca=busca.value;desenhar()};selF.onchange=()=>{estado.fpFilial=selF.value;desenhar()};selSt.onchange=()=>{estado.fpSetor=selSt.value;desenhar()};desenhar();
+  app.replaceChildren(
+    el('div',{class:'card'},el('h2',{},d.base,el('span',{class:'mut peq',text:d.fabricante||'(sem fabricante)'}),el('span',{class:'dir'},el('a',{href:'#/programas'},el('button',{class:'l',text:'← Programas'})))),
+      el('div',{class:'barra'},el('span',{},'Situacao: ',tagSit(rg,difs)),...botoesGeral,el('span',{class:'mut peq',text:'instalado em '+inst.length+' PC(s) · '+excS.length+' excecao(oes) de setor · '+excPC.length+' de PC · no catalogo desde '+dd(d.primeiro_visto)})),
+      el('p',{class:'mut peq',style:'margin:6px 0 0',text:(d.nomes.length?'Nomes vistos: '+d.nomes.slice(0,8).join(' · ')+(d.nomes.length>8?' ...':''):'Nenhum PC tem este programa agora.')+(d.versoes.length?' · versoes: '+d.versoes.slice(0,12).join(', '):'')+' · vale a excecao do PC; senao a do setor; senao a regra geral · so classifica (nao bloqueia o programa)'})),
+    el('div',{class:'card'},el('h2',{},'Setores',el('span',{class:'mut peq',text:'sigla no fim do nome do PC (NOTE004010-TI = TI) · '+(d.sem_setor||0)+' PC(s) sem setor no nome'})),
+      fS,el('div',{class:'tw'},el('table',{},el('thead',{},el('tr',{},...['Setor','PCs','Com o programa','Situacao no setor',''].map(x=>el('th',{text:x})))),tbS))),
+    el('div',{class:'card'},el('h2',{},'PCs',el('span',{class:'mut peq',text:'a excecao do PC vale no lugar da do setor e da regra geral'})),
+      fAdd,el('div',{class:'barra'},chips,selSt,selF,busca,cont),
+      el('div',{class:'tw',style:'max-height:600px;overflow:auto'},el('table',{},el('thead',{},el('tr',{},...['PC','Setor','Filial','Versao encontrada','Situacao neste PC',''].map(x=>el('th',{text:x})))),tb))));
 }
 async function cartaoServicos(){
   let d;try{d=await api('GET','/api/servicos')}catch(e){return el('div',{class:'card',text:'Servicos do Windows: '+e.message})}
@@ -1492,21 +1636,32 @@ async function telaSaudePC(id){
     d.processos.length?el('div',{class:'tw'},el('table',{},el('thead',{},el('tr',{},el('th',{text:'Programa'}),el('th',{text:'Processos'}),el('th',{text:'Memoria (% da RAM do PC)'}))),tp)):el('p',{class:'mut',text:'Sem dados.'}));
   // programas
   const qa=el('input',{placeholder:'🔍 programa, fabricante...',value:estado.appBusca||''}),ta=el('tbody');
-  const nNP=d.apps.filter(a=>!a.permitido).length;
-  const soNP=el('label',{class:'peq',style:'display:flex;gap:6px;align-items:center'},el('input',{type:'checkbox',checked:!!estado.appSoNP,style:'min-width:0;margin-left:0'}),'so os nao permitidos ('+nNP+')');
+  const nNP=d.apps.filter(a=>!a.permitido).length,nAg=d.apps.filter(a=>a.estado=='aguardando').length;
+  const soNP=el('label',{class:'peq',style:'display:flex;gap:6px;align-items:center'},el('input',{type:'checkbox',checked:!!estado.appSoNP,style:'min-width:0;margin-left:0'}),'so os negados e aguardando ('+nNP+')');
   const permissao=a=>{
     const b=(txt,tit,fn)=>{const x=el('button',{class:'l',title:tit,text:txt});x.onclick=async ev=>{ev.stopPropagation();x.disabled=true;try{await fn();telaSaudePC(id)}catch(e){toast(e.message,true);x.disabled=false}};return x};
     if(a.programa_id==null)return el('span',{class:'mut',text:'-'});
+    const v313=a.excecao!==undefined;   // servidor v3.13: excecao do PC, do setor e regra geral
+    if(v313){
+      if(a.excecao!=null)return el('span',{style:'white-space:nowrap'},tagRegra(a.excecao,true),' ',b('✕','tirar a excecao do PC: volta para a regra '+(a.excecao_setor!=null?'do setor '+d.setor:'geral'),()=>excecaoPC(id,a.programa_id,'')));
+      const est=a.estado||(a.permitido?'permitido':'negado'),suf=a.excecao_setor!=null?' no setor '+d.setor:'';
+      const geral=(txt,sit)=>b(txt,txt.toLowerCase()+' para TODOS os PCs',async()=>{await definir([a.programa_id],sit);toast(a.nome+' '+TXT_DEF[sit].replace('(s)','')+'.')});
+      const soAqui=(txt,v)=>b(txt,txt.toLowerCase()+' (os outros PCs seguem a regra deles)',async()=>{await excecaoPC(id,a.programa_id,v);toast(a.nome+' '+(v=='permitido'?'permitido':'negado')+' so em '+d.hostname+'.')});
+      if(est=='aguardando')return el('span',{style:'white-space:nowrap'},tagEst('aguardando'),' ',geral('Permitir','permitido'),' ',geral('Negar','negado'),' ',soAqui('So neste PC','permitido'));
+      if(est=='permitido')return el('span',{style:'white-space:nowrap'},tagEst('permitido',suf),' ',soAqui('Negar neste PC','negado'));
+      return el('span',{style:'white-space:nowrap'},tagEst('negado',suf),' ',suf?null:geral('Permitir','permitido'),suf?null:' ',soAqui('So neste PC','permitido'))}
+    // servidor antigo (v3.12)
     if(a.geral)return el('span',{class:'tag',title:'na lista de permitidos de todos os PCs',text:'permitido'});
     if(a.so_neste)return el('span',{},el('span',{class:'tag',title:'permitido so neste PC',text:'permitido neste PC'}),' ',b('✕','tirar a permissao deste PC',()=>api('POST','/api/programas/pc',{inv_id:id,programa_id:a.programa_id,permitido:false})));
     return el('span',{style:'white-space:nowrap'},el('span',{class:'tag a',text:'nao permitido'}),' ',
       b('Permitir','permitir para TODOS os PCs (Cadastro > Programas)',async()=>{await api('POST','/api/programas/permitir',{ids:[a.programa_id],permitido:true});toast(a.nome+' permitido para todos os PCs.')}),' ',
-      b('So neste PC','permitir so neste PC',async()=>{await api('POST','/api/programas/pc',{inv_id:id,programa_id:a.programa_id,permitido:true});toast(a.nome+' permitido so em '+d.hostname+'.')}))};
+      b('So neste PC','permitir so neste PC',async()=>{await excecaoPC(id,a.programa_id,'permitido');toast(a.nome+' permitido so em '+d.hostname+'.')}))};
   const desenharApps=()=>{const q=(estado.appBusca||'').trim().toLowerCase();ta.replaceChildren();
-    for(const a of d.apps.filter(a=>(!q||(a.nome+' '+a.fabricante).toLowerCase().includes(q))&&(!estado.appSoNP||!a.permitido)))ta.append(el('tr',{},el('td',{},el('b',{text:a.nome})),el('td',{text:a.versao}),el('td',{class:'mut',text:a.fabricante}),el('td',{},permissao(a)),el('td',{text:a.instalado_em?dd(a.instalado_em+' '):'-'}),el('td',{class:'mut',text:a.escopo=='usuario'?'um usuario':'todos'}),el('td',{class:'mut',text:dd(a.visto_desde)})))};
+    for(const a of d.apps.filter(a=>(!q||(a.nome+' '+a.fabricante).toLowerCase().includes(q))&&(!estado.appSoNP||!a.permitido)))ta.append(el('tr',{},el('td',{},a.programa_id!=null&&a.excecao!==undefined?el('a',{href:'#/programa/'+a.programa_id,title:'abrir a ficha do programa (PCs e excecoes)',style:'color:var(--pri-ll)'},el('b',{text:a.nome})):el('b',{text:a.nome})),el('td',{text:a.versao}),el('td',{class:'mut',text:a.fabricante}),el('td',{},permissao(a)),el('td',{text:a.instalado_em?dd(a.instalado_em+' '):'-'}),el('td',{class:'mut',text:a.escopo=='usuario'?'um usuario':'todos'}),el('td',{class:'mut',text:dd(a.visto_desde)})))};
   qa.oninput=()=>{estado.appBusca=qa.value;desenharApps()};soNP.querySelector('input').onchange=ev=>{estado.appSoNP=ev.target.checked;desenharApps()};desenharApps();
-  const apps=el('div',{class:'card'},el('h2',{},'Programas instalados ',el('span',{class:'mut peq',text:d.apps.length+' programas · '+(nNP?nNP+' nao permitido(s)':'todos permitidos')+' · sem atualizacoes do Windows'}),el('span',{class:'dir'},el('a',{href:'/programas.csv?id='+id},el('button',{class:'l',text:'⬇ Excel (CSV)'})))),
-    el('div',{class:'barra'},qa,soNP),el('div',{class:'tw',style:'max-height:520px;overflow:auto'},el('table',{},el('thead',{},el('tr',{},...['Programa','Versao','Fabricante','Permissao','Instalado em','Para','Visto desde'].map(t=>el('th',{text:t})))),ta)));
+  const apps=el('div',{class:'card'},el('h2',{},'Programas instalados ',el('span',{class:'mut peq',text:d.apps.length+' programas · '+(nNP?(nNP-nAg?(nNP-nAg)+' negado(s)':'')+(nNP-nAg&&nAg?', ':'')+(nAg?nAg+' aguardando definicao':''):'todos permitidos')+' · sem atualizacoes do Windows'}),el('span',{class:'dir'},el('a',{href:'/programas.csv?id='+id},el('button',{class:'l',text:'⬇ Excel (CSV)'})))),
+    el('div',{class:'barra'},qa,soNP),el('div',{class:'tw',style:'max-height:520px;overflow:auto'},el('table',{},el('thead',{},el('tr',{},...['Programa','Versao','Fabricante','Permissao','Instalado em','Para','Visto desde'].map(t=>el('th',{text:t})))),ta)),
+    d.excecoes_pc?blocoExcecoesPC(d,id):null);
   const evs=el('div',{class:'card'},el('h2',{},'Historico de programas',el('span',{class:'mut peq',text:'instalados, atualizados e removidos neste PC'})));
   if(!d.eventos_apps.length)evs.append(el('p',{class:'mut peq',text:'Nenhuma mudanca desde a primeira lista'+(d.apps.length?' (vista em '+dd(d.apps.reduce((a,b)=>a.visto_desde<b.visto_desde?a:b).visto_desde)+').':'.')}));
   for(const e of d.eventos_apps)evs.append(linhaEvento(e,false));
@@ -1535,6 +1690,28 @@ async function telaSaudePC(id){
       ref:L.ram_atencao,refTxt:'atencao '+fmt(L.ram_atencao,0)+'%',refCor:'#f2a33a',
       series:[{nome:'RAM em uso',cor:'#7fc3f2',tipo:'area',vals:S.map(x=>x.ram_pct),un:'%',casas:0},{nome:'Disco mais cheio',cor:'#f2a33a',vals:S.map(x=>x.disco_pct),un:'%',casas:0,larg:1.4}]})}
   else gR.append(el('p',{class:'mut',text:'Sem amostras no periodo.'}));
+}
+
+function blocoExcecoesPC(d,id){
+  // v3.13: excecoes deste PC (inclusive de programa que ele ainda nao tem), as do setor dele, e incluir uma nova
+  const E=d.excecoes_pc,ES=d.excecoes_setor||[],box=el('div',{style:'margin-top:12px'});
+  const chip=x=>{const c=el('span',{class:'fchip',title:(x.fabricante||'sem fabricante')+' · regra geral: '+EST[regraDe(x)][0]+' · desde '+dd(x.criado_em)+' · clique para tirar a excecao'},x.base,tagRegra(x.permitido,true),x.instalado?null:el('small',{class:'mut',text:'nao instalado'}),' ✕');
+    c.onclick=async()=>{if(!confirm('Tirar a excecao de '+x.base+' neste PC?\nVolta para a regra do setor (se houver) ou a geral: '+EST[regraDe(x)][0]+'.'))return;try{await excecaoPC(id,x.programa_id,'');telaSaudePC(id)}catch(e){toast(e.message,true)}};return c};
+  const chipS=x=>el('a',{class:'fchip',href:'#/programa/'+x.programa_id,title:'excecao do setor '+x.setor+' · regra geral: '+EST[regraDe(x)][0]+' · abrir a ficha do programa para mudar'},x.base,tagRegra(x.permitido,' no setor'));
+  const inp=el('input',{placeholder:'programa do catalogo (digite para procurar)',list:'cat_pc',style:'max-width:300px'}),dl=el('datalist',{id:'cat_pc'});
+  const sel=el('select',{},el('option',{value:'permitido',text:'Permitir so neste PC'}),el('option',{value:'negado',text:'Negar so neste PC'})),msg=el('span',{class:'msg'});
+  let cat=null;const rot=x=>x.base+(x.fabricante?' — '+x.fabricante:'');
+  inp.onfocus=async()=>{if(cat)return;try{cat=(await api('GET','/api/programas/catalogo')).itens;dl.replaceChildren(...cat.map(x=>el('option',{value:rot(x),label:'regra geral: '+EST[regraDe(x)][0]})))}catch(e){msg.textContent=e.message}};
+  const f=el('form',{class:'barra'},el('b',{class:'peq',text:'Incluir excecao:'}),inp,sel,el('button',{class:'p',text:'+ Incluir'}),msg,dl);
+  f.onsubmit=async ev=>{ev.preventDefault();msg.textContent='';const x=(cat||[]).find(p=>rot(p).toLowerCase()==inp.value.trim().toLowerCase());
+    if(!x){msg.textContent='Escolha um programa da lista.';return}
+    if(regraDe(x)==sel.value&&!confirm('A regra geral de '+x.base+' ja e "'+EST[regraDe(x)][0]+'": essa excecao so faz diferenca se a regra geral (ou a do setor) mudar. Incluir mesmo assim?'))return;
+    try{await excecaoPC(id,x.id,sel.value);toast(x.base+(sel.value=='permitido'?' permitido':' negado')+' so em '+d.hostname+'.');telaSaudePC(id)}catch(e){msg.textContent=e.message}};
+  box.append(el('div',{class:'gtit',text:'Excecoes deste PC ('+E.length+') · valem so aqui, no lugar da regra do setor e da geral'}),
+    el('div',{class:'barra'},...(E.length?E.map(chip):[el('span',{class:'mut peq',text:'nenhuma'})])),f,
+    el('div',{class:'gtit',text:d.setor?'Excecoes do setor '+d.setor+' ('+ES.length+') · mudar na ficha do programa':'Setor: este PC nao tem a sigla no nome (padrao DESK/NOTE + 6 digitos + -SIGLA)'}));
+  if(d.setor)box.append(el('div',{class:'barra'},...(ES.length?ES.map(chipS):[el('span',{class:'mut peq',text:'nenhuma'})])));
+  return box;
 }
 
 // ================================================================ RELATORIO
@@ -1652,7 +1829,7 @@ async function rota(){
   clearInterval(timerTela);proxAtual=0;
   if(document.body.classList.contains('tv'))return;
   const h=location.hash.replace(/^#\/?/,'').split('/');
-  document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('at',a.dataset.r==(h[0]||'geral')||(h[0]=='filial'&&a.dataset.r=='geral')));
+  document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('at',a.dataset.r==(h[0]||'geral')||(h[0]=='filial'&&a.dataset.r=='geral')||(h[0]=='programa'&&a.dataset.r=='programas')));
   let fn,auto=true;
   if(h[0]=='filial'&&h[1])fn=()=>telaFilial(+h[1]);
   else if(h[0]=='relatorio')fn=telaRelatorio;
@@ -1660,6 +1837,8 @@ async function rota(){
   else if(h[0]=='saude'&&h[1]){fn=()=>telaSaudePC(+h[1]);auto=false}
   else if(h[0]=='saude')fn=telaSaude;
   else if(h[0]=='auditoria'){fn=telaAuditoria;auto=false}
+  else if(h[0]=='programas'){fn=telaProgramas;auto=false}
+  else if(h[0]=='programa'&&h[1]){fn=()=>telaPrograma(+h[1]);auto=false}
   else if(h[0]=='mapa')fn=telaMapa;
   else if(h[0]=='cadastro'){fn=()=>telaCadastro(h[1]?+h[1]:null);auto=false}
   else fn=telaGeral;

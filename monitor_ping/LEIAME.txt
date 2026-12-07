@@ -1,4 +1,4 @@
-MONITOR DE FILIAIS v3.12 (04/12/2026)
+MONITOR DE FILIAIS v3.13 (07/12/2026)
 ====================================
 
 O que faz
@@ -414,6 +414,84 @@ encontram. Programa fora da lista aparece como "nao permitido".
   - v3.11.1: a v3.11 quebrou o "Procurar programa" da Saude dos PCs (a
     lista de permitidos usava o mesmo endereco). Corrigido.
 
+AGUARDANDO DEFINICAO / PERMITIDO / NEGADO E EXCECOES POR SETOR E PC (v3.13)
+---------------------------------------------------------------------------
+So classifica (Saude, avisos, Auditoria): nao bloqueia o programa no PC.
+"Nao permitido" passou a se chamar "negado" nas telas.
+  - Situacao de cada programa (regra geral), tres estados:
+      Aguardando definicao (amarelo): entrou no catalogo e ninguem decidiu
+        ainda. NAO conta como negado: aparece separado na Saude, na Visao
+        geral e na Auditoria;
+      Permitido: permitido para todos;
+      Negado: negado para todos.
+    Programa novo que um agente encontra entra como "aguardando
+    definicao". A equipe decide com "Permitir" ou "Negar" (um por um ou em
+    lote) e pode voltar para aguardando com o botao de seta circular ("voltar para aguardando").
+  - "com excecao" e uma marca ao lado da situacao: algum setor ou PC tem
+    regra diferente da regra geral.
+  - Na primeira vez que a v3.13 sobe: programa ja permitido continua
+    permitido; programa que alguem ja mexeu (negou de proposito) continua
+    negado; so o que entrou sozinho e ninguem decidiu fica aguardando. O
+    monitor.log registra quantos ficaram em cada grupo.
+  - Setor do PC = sigla no fim do nome, no padrao que o Chamados tambem le:
+    DESK ou NOTE + 6 digitos + "-SIGLA" (NOTE004010-TI = setor TI).
+    Nome fora do padrao (ex.: PC-AGENTE-11) = sem setor: so a excecao do
+    PC e a regra geral valem para ele. Trocar o nome do PC muda o setor.
+  - Regra que vale num PC: a excecao do PC; senao a excecao do setor dele;
+    senao a regra geral (aguardando, permitido ou negado). A mesma regra
+    serve a Saude, a Visao geral, o catalogo, o aviso na instalacao e o
+    monitor.log. Excecao vale tambem para programa aguardando: o setor ou
+    PC com excecao fica resolvido, os outros continuam aguardando.
+  - Excecao nos dois sentidos, tanto de setor quanto de PC: permitido ou
+    negado. Vale tambem para programa que o PC/setor ainda nao tem, e para
+    sigla que ainda nao tem PC.
+  - Menu "Programas" (o mesmo cartao de Cadastro > Programas):
+      Catalogo: filtros Aguardando definicao (abre nele) / Permitidos /
+      Negados / Com excecao / Todos, busca, coluna Excecoes (PCs e
+      setores), botoes em lote; clicar no nome abre a ficha do programa.
+      Excecoes: todas as excecoes de setor e de PC, com programa,
+      fabricante, onde (setor ou PC), filial, versao encontrada, regra
+      geral e situacao; filtros por setor/PC, permitido/negado, programa
+      aguardando, iguais a regra geral, nao instalado, setor, filial e
+      busca; botao Remover.
+  - Ficha do programa: situacao, regra geral (Permitir/Negar para todos,
+    ou trocar e "Voltar para aguardando"), setores (PCs do setor, quantos
+    tem o programa, situacao, Permitir/Negar no setor ou Tirar excecao,
+    Incluir excecao de setor) e PCs (setor, filial, versao, situacao e de
+    onde ela vem, Permitir/Negar neste PC ou Tirar excecao, Incluir excecao
+    de PC; filtro "Instalado e aguardando").
+  - Visao geral: quadro "programas aguardando definicao" (clicar abre o
+    catalogo nesse filtro), separado de "PCs com programa negado".
+  - Saude dos PCs: etiqueta amarela "aguardando definicao (N)" e filtro
+    proprio; a etiqueta vermelha continua sendo so dos negados.
+  - Tela do PC (Saude dos PCs > PC > Programas instalados): coluna
+    Permissao ("aguardando definicao", "permitido", "negado no setor TI",
+    "permitido neste PC"...). Programa aguardando: botoes Permitir / Negar
+    (para todos) e So neste PC; permitido: Negar neste PC; negado:
+    Permitir / So neste PC. O X tira a excecao do PC. A caixa "so os
+    negados e aguardando" filtra a lista. Abaixo: excecoes deste PC,
+    "Incluir excecao" e as excecoes do setor do PC (mudar: ficha).
+  - Excecao igual a regra geral nao muda nada hoje; o painel avisa e mostra
+    "igual a regra geral". Ela passa a valer se a regra geral mudar.
+  - Tirar a excecao do PC: vale a do setor (se houver) ou a geral. Tirar a
+    do setor: os PCs do setor voltam para a regra geral (menos os que tem
+    excecao propria).
+  - Atualizacao da lista de programas do PC (versao nova, desinstalar,
+    reinstalar) nao apaga nem muda excecao. Mudar a regra geral tambem nao.
+  - Auditoria e historico de programas: o aviso gravado na instalacao nao
+    muda (e historico): "Programa NEGADO instalado" ou "Programa AGUARDANDO
+    DEFINICAO instalado". Quando a regra de hoje e diferente, aparece ao
+    lado "hoje: permitido neste PC", "hoje: negado no setor FIN", "hoje:
+    permitido para todos", "hoje: aguardando definicao" etc. O CSV da
+    Auditoria tem a coluna "Situacao hoje" e a busca acha por esse texto.
+    No monitor.log: "PROGRAMA NAO PERMITIDO instalado" (negado, aviso) e
+    "Programa AGUARDANDO DEFINICAO instalado" (informacao).
+  - As excecoes da v3.11/v3.12 continuam como "permitido neste PC".
+  - Voltar para a v3.12 depois de usar a v3.13: a v3.12 nao conhece as
+    excecoes de setor (ignora), trata "negado neste PC" como "permitido
+    neste PC" e trata "aguardando definicao" como negado. Antes de voltar,
+    tire essas excecoes (aba Excecoes).
+
 INVENTARIO GERAL E TIPOS DE DISPOSITIVO (v3.12)
 -----------------------------------------------
 A aba Inventario mostra tudo o que esta cadastrado: os dispositivos das
@@ -512,6 +590,11 @@ Arquivos
                          programas_pc (excecoes por PC), pc_apps.base,
                          pc_apps_eventos.nao_permitido
   (no monitor.db, v3.12) tipos_dispositivo (lista travada de tipos, fica)
+  (no monitor.db, v3.13) programas_pc.permitido (1 = permitido neste PC,
+                         0 = negado neste PC), programas_setor (excecoes
+                         por setor: sigla, programa, permitido)
+                         programas.aguardando (1 = aguardando definicao),
+                         pc_apps_eventos.nao_permitido = 2 (aguardando)
   agente_certificado.pem / agente_chave.pem
                          certificado HTTPS dos agentes (criado sozinho; se
                          apagar, um novo e gerado e os PCs param de enviar

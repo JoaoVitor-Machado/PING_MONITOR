@@ -28,11 +28,14 @@ param([switch]$Instalar, [switch]$Desinstalar, [switch]$Agora, [switch]$PosAtual
 # Windows 7 (v1.7): precisa do WMF 5.1 (PowerShell 5.1) e do .NET 4.8. Sem os comandos do Windows 8+,
 #   a tarefa agendada e criada pelo schtasks (XML), o consumo de rede vem do .NET e o tipo de inicio
 #   dos servicos vem do WMI. O tipo do disco (SSD/HD) fica em branco no Windows 7.
+# Renomear e reiniciar o PC (v1.8): so quando o painel pede (com usuario e senha no painel). Renomear usa o
+#   Rename-Computer e NAO reinicia (o nome vale depois do proximo reinicio). Reiniciar: na hora marcada o usuario
+#   recebe o aviso do Windows e o PC reinicia 10 min depois; se o PC ligou depois da hora marcada, conta como feito.
 # Desinstalar: desinstalar_agente.bat (como administrador) ou pelo painel do monitor.
 # Gerado pelo Monitor de Filiais em __GERADO__ para __SERVIDOR__
 # ============================================================================================
 $ErrorActionPreference = 'Stop'
-$AgenteVersao = '1.7'
+$AgenteVersao = '1.8'
 $Servidor = '__SERVIDOR__'
 $Chave = '__CHAVE__'
 $Pino = '__PINO__'
@@ -502,6 +505,19 @@ function Executar-Comandos($r) {
                 $desc = "reiniciar o servico '$nome'"
                 if ($nome -notmatch $ReServico -or -not $permitidos.ContainsKey($nome.ToLower())) { throw "servico '$nome' fora da lista de servicos monitorados; nada feito" }
                 $msg = Reiniciar-Servico $nome
+            } elseif ($tipo -eq 'renomear') {
+                $desc = "renomear o PC para '$([string]$c.nome)'"
+                $msg = Renomear-PC ([string]$c.nome)
+            } elseif ($tipo -eq 'reiniciar_pc') {
+                # v1.8: guarda a hora; Verificar-Reinicio dispara na hora e manda o resultado depois que o PC voltar
+                $quando = [string]$c.quando
+                if ($quando -notmatch '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$') { throw "hora invalida '$quando'; nada feito" }
+                if ($est.reinicio -and $est.reinicio.id -and [int]$est.reinicio.id -ne [int]$c.id) {
+                    $res += [ordered]@{ id = [int]$est.reinicio.id; ok = $false; mensagem = 'substituido por um reinicio pedido depois; nada feito' }
+                }
+                $est.reinicio = [ordered]@{ id = [int]$c.id; quando = $quando; disparado = '' }
+                Escrever-Log "Pedido $($c.id) do painel: reiniciar o PC as $quando (aviso de 10 min ao usuario)"
+                continue
             } elseif ($tipo -eq 'desinstalar_programa') {
                 $desc = "desinstalar '$([string]$c.nome) $([string]$c.versao)'"
                 if ($desinstalou) { throw 'uma desinstalacao por execucao do agente; peca de novo; nada feito' }
@@ -518,6 +534,79 @@ function Executar-Comandos($r) {
         $res += [ordered]@{ id = [int]$c.id; ok = $ok; mensagem = (Txt $msg) }
     }
     $est.resultados = $res
+    Gravar-Estado $est
+}
+
+# v1.8: renomear o PC. Mesma regra de nome do servidor. Nao reinicia: o nome novo vale depois do proximo reinicio.
+$ReNomeWindows = '^(?!\d+$)(?!-)[A-Za-z0-9-]{1,15}(?<!-)$'
+function Renomear-PC([string]$Novo) {
+    if ($Novo -notmatch $ReNomeWindows) { throw "nome invalido '$Novo'; nada feito" }
+    $atual = $env:COMPUTERNAME
+    $pendente = ''
+    try { $pendente = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName' -ErrorAction Stop).ComputerName } catch {}
+    if ($pendente -and $pendente -ieq $Novo) {
+        if ($atual -ieq $Novo) { return "o PC ja se chama $Novo; nada feito" }
+        return "o PC ja estava renomeado para $Novo; o nome novo vale depois de reiniciar o PC"
+    }
+    Rename-Computer -NewName $Novo -Force -ErrorAction Stop -WarningAction SilentlyContinue
+    return "renomeado de $atual para $Novo; o nome novo vale depois de reiniciar o PC"
+}
+
+# v1.8: reinicio agendado pelo painel. Roda a cada execucao (5 min): na hora marcada manda o aviso do Windows ao
+# usuario e o PC reinicia 10 min depois. O resultado vai ao painel quando o PC volta (ou se der errado).
+$AvisoReinicioSeg = 600
+$MsgReinicio = 'A TI da Supertex vai reiniciar este computador em 10 minutos. Salve seus trabalhos e feche os programas.'
+$FmtHora = 'yyyy-MM-dd HH:mm:ss'
+function Hora-Boot {
+    $os = @(Ler-Wmi 'Win32_OperatingSystem') | Select-Object -First 1
+    if (-not $os) { return $null }
+    $b = $os.LastBootUpTime
+    if ($b -is [datetime]) { return $b }
+    try { return [Management.ManagementDateTimeConverter]::ToDateTime([string]$b) } catch { return $null }
+}
+
+function Disparar-Reinicio {
+    $ErrorActionPreference = 'Continue'
+    & shutdown.exe /r /t $AvisoReinicioSeg /c $MsgReinicio *> $null
+    return $LASTEXITCODE
+}
+
+function Verificar-Reinicio {
+    $est = Ler-Estado
+    $r = $est.reinicio
+    if (-not $r -or -not $r.id) { return }
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $agora = Get-Date
+    $fim = $null
+    try {
+        $quando = [datetime]::ParseExact([string]$r.quando, $FmtHora, $inv)
+        $boot = Hora-Boot
+        if ($r.disparado) {
+            $disp = [datetime]::ParseExact([string]$r.disparado, $FmtHora, $inv)
+            if ($boot -and $boot -gt $disp) {
+                $fim = @($true, "reiniciado: aviso ao usuario as $($disp.ToString('dd/MM HH:mm')) e o PC ligou de novo as $($boot.ToString('dd/MM HH:mm'))")
+            } elseif (($agora - $disp).TotalMinutes -gt 40) {
+                $fim = @($false, "o reinicio foi disparado as $($disp.ToString('dd/MM HH:mm')), mas o PC nao reiniciou (cancelado no PC com shutdown /a?)")
+            }
+        } elseif ($agora -ge $quando) {
+            if ($boot -and $boot -ge $quando) {
+                $fim = @($true, "o PC foi ligado depois da hora marcada (ligou as $($boot.ToString('dd/MM HH:mm'))); nao precisou reiniciar de novo")
+            } else {
+                $cod = Disparar-Reinicio
+                if ($cod -eq 0 -or $cod -eq 1190) {   # 1190: o Windows ja tinha um desligamento marcado
+                    $est.reinicio = [ordered]@{ id = [int]$r.id; quando = [string]$r.quando; disparado = $agora.ToString($FmtHora) }
+                    Escrever-Log ("Pedido $($r.id) do painel: reinicio do PC disparado (aviso de 10 min ao usuario)" + $(if ($cod -eq 1190) { '; o Windows ja tinha outro desligamento marcado' } else { '' }))
+                } else {
+                    $fim = @($false, "o Windows recusou o reinicio (shutdown terminou com o codigo $cod)")
+                }
+            }
+        }
+    } catch { $fim = @($false, "erro ao conferir o reinicio: $($_.Exception.Message)") }
+    if ($fim) {
+        $est.resultados = @(@(@($est.resultados) | Where-Object { $_ }) + [ordered]@{ id = [int]$r.id; ok = [bool]$fim[0]; mensagem = (Txt $fim[1]) })
+        $est.reinicio = ''
+        Escrever-Log "Pedido $($r.id) do painel: reinicio do PC: $(if ($fim[0]) { 'ok' } else { 'ERRO' }) - $($fim[1])"
+    }
     Gravar-Estado $est
 }
 
@@ -563,7 +652,7 @@ function Ler-Estado {
     $e = [ordered]@{ hash = ''; ultimo_ok = ''; falhas = 0; apps_hash = ''; intervalo = $IntervaloPadraoMin; forcar = $false
                      atualizacao = ''; recusada_versao = ''; recusada_ate = ''
                      rede_placa = ''; rede_rx = 0; rede_tx = 0; rede_ts = ''; acc_rx = 0; acc_tx = 0; acc_seg = 0
-                     pico_rx = 0; pico_tx = 0; servicos = @(); resultados = @() }
+                     pico_rx = 0; pico_tx = 0; servicos = @(); resultados = @(); reinicio = '' }
     try {
         if (Test-Path $ArqEstado) {
             $j = Get-Content $ArqEstado -Raw | ConvertFrom-Json
@@ -883,11 +972,15 @@ try {
     if ($Instalar) { Instalar-Agente; exit 0 }
     if ($Desinstalar) { Remover-Agente 'desinstalar_agente'; exit 0 }
     if ($PosAtualizacao) { Pos-Atualizacao $De; exit 0 }
+    try { Verificar-Reinicio } catch { Escrever-Log "Reinicio agendado: $($_.Exception.Message)" }   # v1.8
     $r = Executar-Coleta ([bool]$Agora)
     # v1.5: pedidos do painel (reiniciar servico) e lista de servicos nova: executa e manda o resultado na hora
     if ($r -and $r.acao -ne 'desinstalar') {
         $cmds = @(@($r.comandos) | Where-Object { $_ })
-        if ($cmds.Count) { Executar-Comandos $r }
+        if ($cmds.Count) {
+            Executar-Comandos $r
+            try { Verificar-Reinicio } catch { Escrever-Log "Reinicio agendado: $($_.Exception.Message)" }   # hora ja chegou: dispara agora
+        }
         if ($cmds.Count -or $script:ListaMudou) {
             $script:SemComandos = $true   # pedido entregue nesta ida nao seria executado
             try { $r2 = Executar-Coleta $true; if ($r2) { $r = $r2 } } catch {}

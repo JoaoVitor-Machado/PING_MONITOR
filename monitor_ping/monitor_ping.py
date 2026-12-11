@@ -24,7 +24,7 @@ Uso:
     pythonw monitor_ping.py                 (segundo plano, abre o navegador)
     python  monitor_ping.py --sem-navegador (com console, para ver o log)
 """
-VERSAO = "3.15"
+VERSAO = "3.16"
 
 import argparse
 import base64
@@ -1332,6 +1332,25 @@ def criar_handler(app: App):
                     try:
                         cid = pedir_reinicio(app.db, self._id(p[2]), dados.get("servico"), app.cfg.web_usuario,
                                              self.client_address[0])
+                    except LookupError as ex:
+                        return self._json({"erro": str(ex)}, 404)
+                    return self._json({"ok": True, "id": cid})
+                if len(p) == 4 and p[:2] == ["api", "inventario"] and p[3] in ("renomear", "reiniciar_pc",
+                                                                                 "cancelar_pedido"):
+                    # v3.16: so com usuario e senha no painel (fica registrado quem pediu)
+                    if not exige_senha:
+                        return self._json({"erro": "Renomear e reiniciar o PC pelo painel so funcionam com usuario e "
+                                                   "senha no painel ([web] usuario e senha no config.ini)."}, 403)
+                    try:
+                        if p[3] == "renomear":
+                            cid = pedir_renomear(app.db, self._id(p[2]), dados.get("nome"), app.cfg.web_usuario,
+                                                 self.client_address[0])
+                        elif p[3] == "reiniciar_pc":
+                            cid = pedir_reinicio_pc(app.db, self._id(p[2]), dados.get("quando"), app.cfg.web_usuario,
+                                                    self.client_address[0])
+                        else:
+                            cid = int(dados.get("id") or 0)
+                            cancelar_pedido(app.db, self._id(p[2]), cid, app.cfg.web_usuario, self.client_address[0])
                     except LookupError as ex:
                         return self._json({"erro": str(ex)}, 404)
                     return self._json({"ok": True, "id": cid})
@@ -2690,6 +2709,14 @@ def rede_resumo(db, inv_id=None):
 RE_SERVICO = re.compile(r"^[A-Za-z0-9_.$\- ]{1,80}$")   # nome do servico; sem curingas (* ? [ ]) nem barras
 AGENTE_SERVICOS = "1.5"
 AGENTE_DESINSTALAR = "1.6"   # v3.14: desinstalar programa negado pelo painel
+AGENTE_ACOES_PC = "1.8"      # v3.16: renomear o PC e reinicio agendado do PC
+# v3.16: pc_comandos.servico guarda o nome novo (renomear) ou a hora marcada (reiniciar_pc, "AAAA-MM-DD HH:MM:SS");
+# versao guarda o nome antigo (renomear). Esses dois pedidos nao expiram: ficam ate o PC buscar ou ate cancelar.
+TIPOS_ACAO_PC = ("renomear", "reiniciar_pc")
+# nome de computador do Windows: 1 a 15 letras, numeros ou hifen, sem comecar/terminar com hifen, nao so numeros
+RE_NOME_WINDOWS = re.compile(r"^(?!\d+$)(?!-)[A-Za-z0-9-]{1,15}(?<!-)$")
+ANTECEDENCIA_REINICIO_MIN = 20   # entrega o reinicio ao PC so perto da hora (cancelar ainda funciona antes); 15 + 5
+PRAZO_REINICIO_MIN = 45          # passou isso da hora marcada (entregue) sem resultado: "sem resposta"
 PRAZO_ENTREGA_MIN = 60     # pedido que o PC nao buscou em 1 h expira
 PRAZO_RESULTADO_MIN = 30   # buscou e nao devolveu o resultado em 30 min: "sem resposta"
 NOMES_STATUS = {"Running": "rodando", "Stopped": "parado", "StartPending": "iniciando", "StopPending": "parando",
@@ -2784,11 +2811,16 @@ def gravar_servicos(db, inv_id, lista, ts=None):
 def vencer_comandos(db):
     agora_dt = datetime.now()
     db.x("UPDATE pc_comandos SET situacao='expirado', concluido_em=?, mensagem='o PC nao buscou o pedido em 1 h "
-         "(desligado, sem rede ou agente parado); nada foi feito' WHERE situacao='pendente' AND pedido_em < ?",
+         "(desligado, sem rede ou agente parado); nada foi feito' WHERE situacao='pendente' AND pedido_em < ? "
+         "AND tipo NOT IN ('renomear', 'reiniciar_pc')",
          (agora(), (agora_dt - timedelta(minutes=PRAZO_ENTREGA_MIN)).strftime(FMT)))
     db.x("UPDATE pc_comandos SET situacao='sem_resposta', mensagem='o agente pegou o pedido e nao devolveu o "
-         "resultado em 30 min (veja o agente.log no PC)' WHERE situacao='entregue' AND entregue_em < ?",
+         "resultado em 30 min (veja o agente.log no PC)' WHERE situacao='entregue' AND entregue_em < ? "
+         "AND tipo<>'reiniciar_pc'",
          ((agora_dt - timedelta(minutes=PRAZO_RESULTADO_MIN)).strftime(FMT),))
+    db.x("UPDATE pc_comandos SET situacao='sem_resposta', mensagem='passou da hora marcada e o agente nao confirmou "
+         "o reinicio (veja o agente.log no PC)' WHERE situacao='entregue' AND tipo='reiniciar_pc' AND servico < ?",
+         ((agora_dt - timedelta(minutes=PRAZO_REINICIO_MIN)).strftime(FMT),))
 
 
 def gravar_resultados(db, inv_id, resultados):
@@ -2800,20 +2832,42 @@ def gravar_resultados(db, inv_id, resultados):
         c = c[0]
         sit = "ok" if x["ok"] else "erro"
         des = c["tipo"] == "desinstalar_programa"
+        acao = c["tipo"] in TIPOS_ACAO_PC
         db.x("UPDATE pc_comandos SET situacao=?, concluido_em=?, mensagem=? WHERE id=?",
-             (sit, agora(), x["mensagem"] or (("desinstalado" if des else "reiniciado") if x["ok"]
-                                              else "erro sem mensagem"), c["id"]))
+             (sit, agora(), x["mensagem"] or (("desinstalado" if des else "feito" if acao else "reiniciado")
+                                              if x["ok"] else "erro sem mensagem"), c["id"]))
         db.x("INSERT INTO pc_auditoria (inv_id, ts, categoria, campo, antes, depois) VALUES (?,?,?,?,?,?)",
-             (inv_id, agora(), "programas" if des else "servicos",
-              f"Desinstalacao de {nome_versao(c['servico'], c['versao'])}" if des else f"Reinicio do servico {c['servico']}",
+             (inv_id, agora(), *categoria_campo_pedido(c),
               f"pedido por {c['pedido_por'] or '?'} ({c['pedido_ip']}) em {c['pedido_em']}",
               ("ok: " if x["ok"] else "ERRO: ") + (x["mensagem"] or "")))
-        if des:
+        if acao:
+            log.info("PC: %s em %s (pedido %d): %s %s", categoria_campo_pedido(c)[1], c["hostname"], c["id"], sit,
+                     x["mensagem"])
+        elif des:
             log.info("Programa: desinstalacao de %s em %s (pedido %d): %s %s", nome_versao(c["servico"], c["versao"]),
                      c["hostname"], c["id"], sit, x["mensagem"])
         else:
             log.info("Servico: reinicio de %s em %s (pedido %d): %s %s", c["servico"], c["hostname"], c["id"],
                      sit, x["mensagem"])
+
+
+def categoria_campo_pedido(c):
+    """(categoria, campo) da Auditoria para um pedido do painel."""
+    if c["tipo"] == "desinstalar_programa":
+        return "programas", f"Desinstalacao de {nome_versao(c['servico'], c['versao'])}"
+    if c["tipo"] == "renomear":
+        return "identificacao", f"Renomear o PC de {c['versao'] or '?'} para {c['servico']}"
+    if c["tipo"] == "reiniciar_pc":
+        return "sistema", f"Reinicio do PC marcado para {dh_br(c['servico'])}"
+    return "servicos", f"Reinicio do servico {c['servico']}"
+
+
+def dh_br(ts):
+    """'2026-12-11 22:30:00' -> '11/12/2026 22:30'."""
+    try:
+        return datetime.strptime(ts, FMT).strftime("%d/%m/%Y %H:%M")
+    except (TypeError, ValueError):
+        return str(ts or "")
 
 
 def nome_versao(nome, versao):
@@ -2892,7 +2946,13 @@ def entregar_comandos(db, inv_id):
     r, desinstalar = [], False
     for c in db.q("SELECT id, tipo, servico, versao FROM pc_comandos WHERE inv_id=? AND situacao='pendente' "
                   "ORDER BY id", (inv_id,)):
-        if c["tipo"] == "desinstalar_programa":
+        if c["tipo"] == "renomear":   # v3.16
+            item = dict(id=c["id"], tipo=c["tipo"], nome=c["servico"])
+        elif c["tipo"] == "reiniciar_pc":   # v3.16: so perto da hora (ate la da para cancelar); o agente guarda a hora
+            if c["servico"] > (datetime.now() + timedelta(minutes=ANTECEDENCIA_REINICIO_MIN)).strftime(FMT):
+                continue
+            item = dict(id=c["id"], tipo=c["tipo"], quando=c["servico"])
+        elif c["tipo"] == "desinstalar_programa":
             a = _app_do_pc(db, inv_id, c["servico"], c["versao"])
             motivo = ("o programa saiu do PC antes do agente buscar o pedido" if a is None else
                       f"o programa deixou de ser negado neste PC (hoje: {a['estado']}) antes do agente buscar o "
@@ -2938,6 +2998,89 @@ def pedir_reinicio(db, inv_id, servico, usuario, ip):
     log.info("Servico: reinicio de %s em %s pedido por %s (%s), pedido %d", servico, pc[0]["hostname"],
              usuario or "?", ip, cid)
     return cid
+
+
+def _pc_para_acao(db, inv_id):
+    """v3.16: PC do inventario com agente que sabe renomear/reiniciar. LookupError / ValueError com o motivo."""
+    pc = db.q("SELECT hostname, dados FROM inventario WHERE id=?", (inv_id,))
+    if not pc:
+        raise LookupError("PC nao encontrado")
+    ver = json.loads(pc[0]["dados"] or "{}").get("agente_versao")
+    if not versao_ao_menos(ver, AGENTE_ACOES_PC):
+        raise ValueError(f"O agente deste PC e o {ver or '?'}: renomear e reiniciar pelo painel precisam do agente "
+                         f"{AGENTE_ACOES_PC} (ele se atualiza sozinho).")
+    vencer_comandos(db)
+    return pc[0]["hostname"]
+
+
+def pedir_renomear(db, inv_id, novo, usuario, ip):
+    """v3.16: pedido para renomear o PC. O nome so vale depois de reiniciar (o agente nao reinicia sozinho)."""
+    host = _pc_para_acao(db, inv_id)
+    novo = str(novo or "").strip().upper()
+    if not RE_NOME_WINDOWS.match(novo):
+        raise ValueError("Nome invalido: de 1 a 15 caracteres, so letras, numeros e hifen (sem comecar ou terminar "
+                         "com hifen) e nao pode ser so numeros.")
+    if novo == (host or "").upper():
+        raise ValueError(f"O PC ja se chama {host}.")
+    outro = db.q("SELECT hostname FROM inventario WHERE UPPER(hostname)=? AND id<>?", (novo, inv_id))
+    if outro:
+        raise ValueError(f"Ja existe um PC chamado {outro[0]['hostname']} no inventario.")
+    if db.q("SELECT 1 FROM pc_comandos WHERE tipo='renomear' AND servico=? AND situacao IN ('pendente', 'entregue')",
+            (novo,)):
+        raise ValueError(f"Outro PC ja tem um pedido para virar {novo}.")
+    if db.q("SELECT 1 FROM pc_comandos WHERE inv_id=? AND tipo='renomear' AND situacao IN ('pendente', 'entregue')",
+            (inv_id,)):
+        raise ValueError("Ja existe um pedido para renomear este PC: cancele ou espere o resultado.")
+    cid = db.x("INSERT INTO pc_comandos (inv_id, hostname, tipo, servico, versao, pedido_em, pedido_por, pedido_ip, "
+               "situacao) VALUES (?,?,'renomear',?,?,?,?,?,'pendente')", (inv_id, host, novo, host, agora(), usuario, ip))
+    log.info("PC: renomear %s para %s pedido por %s (%s), pedido %d", host, novo, usuario or "?", ip, cid)
+    return cid
+
+
+def pedir_reinicio_pc(db, inv_id, quando, usuario, ip):
+    """v3.16: reinicio do PC na hora marcada ('agora' ou 'AAAA-MM-DDTHH:MM'). Na hora o usuario recebe o aviso do
+    Windows e o PC reinicia 10 min depois. PC desligado na hora: vale quando ligar (se ele ligou depois da hora,
+    conta como feito, sem reiniciar de novo)."""
+    host = _pc_para_acao(db, inv_id)
+    q = str(quando or "").strip()
+    if q.lower() == "agora":
+        dt = datetime.now().replace(microsecond=0)
+    else:
+        try:
+            dt = datetime.strptime(q.replace("T", " ")[:16], "%Y-%m-%d %H:%M")
+        except ValueError:
+            raise ValueError("Informe a data e a hora do reinicio.")
+        if dt < datetime.now() - timedelta(minutes=1):
+            raise ValueError("A hora marcada ja passou: escolha uma hora futura ou 'agora'.")
+        if dt > datetime.now() + timedelta(days=30):
+            raise ValueError("No maximo 30 dias para frente.")
+    if db.q("SELECT 1 FROM pc_comandos WHERE inv_id=? AND tipo='reiniciar_pc' AND situacao IN ('pendente', 'entregue')",
+            (inv_id,)):
+        raise ValueError("Ja existe um reinicio marcado para este PC: cancele ou espere o resultado.")
+    ts = dt.strftime(FMT)
+    cid = db.x("INSERT INTO pc_comandos (inv_id, hostname, tipo, servico, pedido_em, pedido_por, pedido_ip, situacao) "
+               "VALUES (?,?,'reiniciar_pc',?,?,?,?,'pendente')", (inv_id, host, ts, agora(), usuario, ip))
+    log.info("PC: reinicio de %s marcado para %s por %s (%s), pedido %d", host, ts, usuario or "?", ip, cid)
+    return cid
+
+
+def cancelar_pedido(db, inv_id, cid, usuario, ip):
+    """v3.16: cancela renomear/reiniciar que o PC ainda nao buscou. Fica na Auditoria."""
+    c = db.q("SELECT * FROM pc_comandos WHERE id=? AND inv_id=?", (cid, inv_id))
+    if not c:
+        raise LookupError("Pedido nao encontrado")
+    c = c[0]
+    if c["tipo"] not in TIPOS_ACAO_PC:
+        raise ValueError("So da para cancelar pedido de renomear ou de reiniciar o PC.")
+    if c["situacao"] != "pendente":
+        raise ValueError("O PC ja buscou este pedido: nao da mais para cancelar pelo painel.")
+    msg = f"cancelado por {usuario or '?'} ({ip}); nada foi feito"
+    db.x("UPDATE pc_comandos SET situacao='cancelado', concluido_em=?, mensagem=? WHERE id=? AND situacao='pendente'",
+         (agora(), msg, cid))
+    db.x("INSERT INTO pc_auditoria (inv_id, ts, categoria, campo, antes, depois) VALUES (?,?,?,?,?,?)",
+         (inv_id, agora(), *categoria_campo_pedido(c),
+          f"pedido por {c['pedido_por'] or '?'} ({c['pedido_ip']}) em {c['pedido_em']}", "CANCELADO: " + msg))
+    log.info("PC: pedido %d (%s) de %s cancelado por %s (%s)", cid, c["tipo"], c["hostname"], usuario or "?", ip)
 
 
 def dados_servicos(db):
@@ -3103,7 +3246,8 @@ def dados_saude_pc(db, cfg, inv_id, qs):
               servicos_lista=db.q("SELECT inv_id, nome FROM servicos_lista WHERE inv_id IN (0, ?) ORDER BY nome",
                                   (inv_id,)),
               comandos=db.q("SELECT * FROM pc_comandos WHERE inv_id=? ORDER BY id DESC LIMIT 30", (inv_id,)),
-              agente_servicos=versao_ao_menos(it.get("agente_versao"), AGENTE_SERVICOS))
+              agente_servicos=versao_ao_menos(it.get("agente_versao"), AGENTE_SERVICOS),
+              agente_acoes_pc=versao_ao_menos(it.get("agente_versao"), AGENTE_ACOES_PC))
     it.update(historico=hist, dias=dias, horas=horas, ram_serie=serie, ram_dia=ram_dia, apps=apps,
               eventos_apps=eventos, setor=setor, excecoes_pc=(exs := dados_excecoes(db, inv_id))["itens"],
               excecoes_setor=exs["setores"], limites=_limites(cfg),
@@ -3378,6 +3522,8 @@ def main():
         sys.exit(2)
     global JANELA_ONLINE_MIN
     JANELA_ONLINE_MIN = 2 * cfg.intervalo_metricas_min   # v3.15: PC ONLINE sem ping (agente enviou)
+    global ANTECEDENCIA_REINICIO_MIN
+    ANTECEDENCIA_REINICIO_MIN = cfg.intervalo_metricas_min + 5   # v3.16: o PC busca a cada intervalo
     url = f"http://localhost:{cfg.web_porta}"
 
     if args.info:  # usado pelo instalar_servidor.ps1

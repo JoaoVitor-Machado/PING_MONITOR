@@ -992,7 +992,8 @@ function detalheInventario(i,aoMudar){
       campo('Versao do agente',x.agente_versao),campo('Ultima atualizacao automatica',x.atualizacao||(semAuto(x.agente_versao)?'o agente '+x.agente_versao+' nao se atualiza sozinho: rode o .bat do Cadastro uma vez neste PC':'nenhuma ainda'))),
     blocoAuditoriaPC(i),
     el('div',{style:'display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center'},
-      i.host_id&&i.filial_id?el('a',{href:'#/filial/'+i.filial_id,onclick:()=>{estado.disp[i.filial_id]=i.host_id}},el('button',{class:'l',text:'Abrir na filial (graficos de ping)'})):null,bD,bR,
+      i.host_id&&i.filial_id?el('a',{href:'#/filial/'+i.filial_id,onclick:()=>{estado.disp[i.filial_id]=i.host_id}},el('button',{class:'l',text:'Abrir na filial (graficos de ping)'})):null,
+      el('button',{class:'l',title:'renomear o PC ou agendar o reinicio dele (cartao Acoes no PC, na Saude do PC)',text:'Renomear / reiniciar o PC',onclick:ev=>{ev.stopPropagation();estado.irAcoesPC=i.id;location.hash='#/saude/'+i.id}}),bD,bR,
       i.desinstalar?el('span',{class:'tag r',text:'desinstalacao pendente: sai no proximo envio'}):null));
 }
 async function quadroInventario(f,hid){
@@ -1352,7 +1353,7 @@ function botaoDesinstalar(invId,host,x,lib,recarregar){
   return b;
 }
 function cartaoServicosPC(d,id){
-  const lib=d.reinicio_liberado,agOk=d.agente_servicos,porNome={},cmdsSv=d.comandos.filter(c=>!ehDesinst(c));
+  const lib=d.reinicio_liberado,agOk=d.agente_servicos,porNome={},cmdsSv=d.comandos.filter(c=>!ehDesinst(c)&&!ehAcaoPC(c));
   for(const s of d.servicos)porNome[s.nome.toLowerCase()]=s;
   const tb=el('tbody');
   for(const l of d.servicos_lista){
@@ -1378,6 +1379,102 @@ function cartaoServicosPC(d,id){
     !agOk?el('p',{class:'msg',style:'margin:0 0 10px',text:'Este PC esta no agente '+(d.agente_versao||'?')+': a situacao dos servicos e o reinicio chegam com o agente 1.5'+(semAuto(d.agente_versao)?' (rode o .bat uma vez neste PC).':' (ele se atualiza sozinho).')}):null,
     el('div',{class:'tw'},el('table',{},el('thead',{},el('tr',{},...['Servico','Situacao','Inicio','',''].map(t=>el('th',{text:t})))),tb)),f,
     cmdsSv.length?el('div',{},el('div',{class:'gtit',text:'Pedidos de reinicio neste PC'}),el('div',{class:'tw'},el('table',{},cabComandos(false),el('tbody',{},...cmdsSv.map(c=>linhaComando(c,false)))))):null);
+}
+// v3.16: acoes no PC (agente 1.8): renomear e reinicio agendado do PC. Pedidos separados; os dois exigem
+// usuario e senha no painel. O agente renomeia sem reiniciar; o reinicio avisa o usuario 10 min antes.
+const ehAcaoPC=c=>c.tipo=='renomear'||c.tipo=='reiniciar_pc';
+const RE_NOME_WIN=/^(?!\d+$)(?!-)[A-Za-z0-9-]{1,15}(?<!-)$/;
+const MSG_NOME_WIN='de 1 a 15 caracteres, so letras, numeros e hifen (sem comecar ou terminar com hifen), nao so numeros';
+const agoraLocal=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,16);
+function textoAcaoPC(c){
+  if(c.tipo=='renomear')return 'Renomear: '+(c.versao||'?')+' → '+c.servico;
+  return 'Reiniciar o PC as '+dh(c.servico);
+}
+function resultadoAcaoPC(c){
+  if(c.mensagem)return c.mensagem;
+  if(c.tipo=='renomear')return c.situacao=='pendente'?'o PC busca no proximo envio (ate 15 min)':c.situacao=='entregue'?'o PC esta renomeando':'';
+  return c.situacao=='pendente'?'o PC busca o pedido perto da hora marcada (ate la da para cancelar)':c.situacao=='entregue'?'o PC guardou o pedido: na hora avisa o usuario e reinicia 10 min depois':'';
+}
+const tagAcaoPC=c=>c.tipo=='reiniciar_pc'&&(c.situacao=='pendente'||c.situacao=='entregue')?el('span',{class:'tag a',title:c.situacao=='entregue'?'o agente do PC ja guardou a hora':'o PC busca o pedido perto da hora marcada',text:c.situacao=='entregue'?'agendado no PC':'agendado'}):cmdTag(c);
+function cartaoAcoesPC(d,id){
+  const lib=d.reinicio_liberado,agOk=d.agente_acoes_pc,cmds=(d.comandos||[]).filter(ehAcaoPC);
+  const st=estado.acoesPC&&estado.acoesPC.id==id?estado.acoesPC:(estado.acoesPC={id,nome:'',junto:false,quando:'',quandoR:''});
+  const andamento=t=>cmds.find(c=>c.tipo==t&&(c.situacao=='pendente'||c.situacao=='entregue'));
+  const renPend=andamento('renomear'),reiPend=andamento('reiniciar_pc');
+  const bloqueio=!lib?'renomear e reiniciar pelo painel so funcionam com usuario e senha no painel ([web] usuario e senha no config.ini)':
+    !agOk?'precisa do agente 1.8 neste PC (agora '+(d.agente_versao||'?')+')':'';
+  const recarregar=()=>{telaSaudePC(id)};
+  // ---- renomear
+  const iNome=el('input',{placeholder:'nome novo',maxlength:15,value:st.nome,style:'max-width:200px;text-transform:uppercase'});
+  const aviso=el('span',{class:'peq mut'});
+  const cJunto=el('input',{type:'checkbox',checked:st.junto,style:'min-width:0;margin-left:0'});
+  const iQuandoJ=el('input',{type:'datetime-local',value:st.quando,min:agoraLocal(),style:'max-width:210px'});
+  const boxJ=el('div',{style:'display:'+(st.junto?'flex':'none')+';gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px'},
+    el('span',{class:'peq',text:'reiniciar em'}),iQuandoJ,el('span',{class:'peq mut',text:'(em branco = agora, com o aviso de 10 min)'}));
+  const bRen=el('button',{class:'l',text:'Renomear'});
+  const validar=()=>{const v=iNome.value.trim().toUpperCase();st.nome=iNome.value;
+    aviso.textContent=!v?'':!RE_NOME_WIN.test(v)?'nome invalido: '+MSG_NOME_WIN:v==d.hostname.toUpperCase()?'o PC ja se chama '+d.hostname:'';
+    aviso.className='peq '+(aviso.textContent?'msg':'mut');
+    bRen.disabled=!!(bloqueio||renPend||!v||aviso.textContent)};
+  iNome.oninput=validar;
+  cJunto.onchange=()=>{st.junto=cJunto.checked;boxJ.style.display=st.junto?'flex':'none'};
+  iQuandoJ.oninput=()=>{st.quando=iQuandoJ.value};
+  validar();
+  bRen.title=bloqueio||(renPend?'ja existe um pedido para renomear este PC (cancele abaixo ou espere o resultado)':'');
+  bRen.onclick=async()=>{
+    const novo=iNome.value.trim().toUpperCase(),junto=cJunto.checked,quando=iQuandoJ.value;
+    if(junto&&quando&&quando<agoraLocal()){toast('A hora do reinicio ja passou: escolha uma hora futura ou deixe em branco (agora).',true);return}
+    if(!confirm('Renomear '+d.hostname+' para '+novo+'?\n\nO agente renomeia no proximo envio (ate 15 min), SEM reiniciar. O nome novo so vale depois que o PC reiniciar.'
+      +(junto?'\n\nTambem vai um pedido separado de reinicio '+(quando?'para '+dh(quando.replace('T',' ')+':00'):'agora')+': o usuario recebe o aviso do Windows e o PC reinicia 10 min depois.':'\n\nSem reinicio agendado: o nome muda quando o PC for reiniciado por outro motivo.')))return;
+    bRen.disabled=true;
+    try{await api('POST','/api/inventario/'+id+'/renomear',{nome:novo})}catch(e){toast(e.message,true);bRen.disabled=false;return}
+    let txt='Pedido criado: '+d.hostname+' vira '+novo+' no proximo envio (ate 15 min).';
+    if(junto){try{await api('POST','/api/inventario/'+id+'/reiniciar_pc',{quando:quando||'agora'});txt+=' Reinicio '+(quando?'marcado para '+dh(quando.replace('T',' ')+':00'):'pedido para agora')+'.'}
+      catch(e){toast('Renomear: pedido criado. Reinicio NAO foi pedido: '+e.message,true);estado.acoesPC=null;recarregar();return}}
+    toast(txt);estado.acoesPC=null;recarregar()};
+  // ---- reiniciar
+  const iQuando=el('input',{type:'datetime-local',value:st.quandoR,min:agoraLocal(),style:'max-width:210px'});
+  iQuando.oninput=()=>{st.quandoR=iQuando.value};
+  const pedirReinicio=async(b,quando)=>{
+    if(quando&&quando<agoraLocal()){toast('A hora marcada ja passou: escolha uma hora futura.',true);return}
+    if(!confirm('Reiniciar '+d.hostname+' '+(quando?'em '+dh(quando.replace('T',' ')+':00'):'agora')+'?\n\nNa hora o usuario recebe o aviso do Windows "a TI vai reiniciar este computador em 10 minutos" e o PC reinicia 10 min depois.\nSe o PC estiver desligado na hora, o pedido fica esperando: quando ele ligar depois da hora marcada, conta como feito (ja reiniciou).'))return;
+    b.disabled=true;
+    try{await api('POST','/api/inventario/'+id+'/reiniciar_pc',{quando:quando||'agora'});toast('Reinicio de '+d.hostname+' '+(quando?'marcado para '+dh(quando.replace('T',' ')+':00'):'pedido para agora (o PC busca em ate 15 min)')+'.');estado.acoesPC=null;recarregar()}
+    catch(e){toast(e.message,true);b.disabled=false}};
+  const bAg=el('button',{class:'l',text:'Agendar reinicio'}),bJa=el('button',{class:'l',text:'Reiniciar agora'});
+  bAg.onclick=()=>{if(!iQuando.value){toast('Escolha a data e a hora do reinicio.',true);return}pedirReinicio(bAg,iQuando.value)};
+  bJa.onclick=()=>pedirReinicio(bJa,'');
+  const motR=bloqueio||(reiPend?'ja existe um reinicio marcado para este PC (cancele abaixo ou espere o resultado)':'');
+  for(const b of [bAg,bJa]){if(motR){b.disabled=true;b.title=motR}}
+  if(bloqueio||renPend||reiPend){cJunto.disabled=true;if(reiPend&&!bloqueio&&!renPend)cJunto.title='ja existe um reinicio marcado para este PC'}
+  // ---- pedidos
+  const tb=el('tbody');
+  for(const c of cmds){
+    let bc=null;
+    if(c.situacao=='pendente'&&lib){bc=el('button',{class:'l v',title:'cancelar este pedido (o PC ainda nao buscou)',text:'Cancelar'});
+      bc.onclick=async()=>{if(!confirm('Cancelar o pedido: '+textoAcaoPC(c)+'?'))return;bc.disabled=true;
+        try{await api('POST','/api/inventario/'+id+'/cancelar_pedido',{id:c.id});toast('Pedido cancelado.');recarregar()}catch(e){toast(e.message,true);bc.disabled=false}}}
+    tb.append(el('tr',{},el('td',{class:'mut',text:dh(c.pedido_em)}),el('td',{},el('b',{text:textoAcaoPC(c)})),
+      el('td',{class:'mut',text:(c.pedido_por||'?')+' · '+c.pedido_ip}),el('td',{style:'white-space:nowrap'},tagAcaoPC(c),bc?' ':null,bc),
+      el('td',{class:'peq',text:resultadoAcaoPC(c)}),el('td',{class:'mut',text:c.concluido_em?dh(c.concluido_em):''})));
+  }
+  const bloco=(tit,...filhos)=>el('div',{style:'flex:1 1 340px;min-width:300px'},el('div',{class:'gtit',text:tit}),...filhos);
+  const card=el('div',{class:'card acoesPC',style:'scroll-margin-top:130px'});
+  if(estado.irAcoesPC==id){estado.irAcoesPC=null;setTimeout(()=>{card.scrollIntoView({block:'start',behavior:'smooth'});iNome.focus({preventScroll:true})},60)}
+  card.append(...[el('h2',{},'Acoes no PC',el('span',{class:'mut peq',text:'pelo agente do PC (1.8) · um PC por vez · fica registrado quem pediu (Auditoria)'})),
+    bloqueio?el('p',{class:'msg',style:'margin:0 0 10px',text:!lib?'Desligado: '+bloqueio+'.':'Este PC esta no agente '+(d.agente_versao||'?')+': renomear e reiniciar chegam com o agente 1.8'+(semAuto(d.agente_versao)?' (rode o .bat uma vez neste PC).':' (ele se atualiza sozinho).')}):null,
+    el('div',{style:'display:flex;flex-wrap:wrap;gap:24px'},
+      bloco('Renomear',
+        el('div',{class:'peq',style:'margin-bottom:8px'},'Nome atual: ',el('b',{text:d.hostname})),
+        el('div',{class:'barra',style:'margin:0'},iNome,bRen),aviso,
+        el('label',{class:'peq',style:'display:flex;gap:6px;align-items:center;margin-top:8px'},cJunto,'agendar reinicio tambem (pedido separado)'),boxJ,
+        el('p',{class:'peq mut',style:'margin:8px 0 0',text:'O agente renomeia sem reiniciar: o nome novo vale depois do proximo reinicio. PC no dominio: se o dominio recusar, o erro do Windows aparece no pedido.'})),
+      bloco('Reiniciar o PC',
+        el('div',{class:'barra',style:'margin:0'},iQuando,bAg,bJa),
+        el('p',{class:'peq mut',style:'margin:8px 0 0',text:'Na hora marcada o usuario recebe o aviso do Windows e o PC reinicia 10 min depois. PC desligado na hora: o pedido espera; se ele ligar depois da hora marcada, conta como feito sem reiniciar de novo.'}))),
+    cmds.length?el('div',{style:'margin-top:14px'},el('div',{class:'gtit',text:'Pedidos neste PC'}),el('div',{class:'tw'},el('table',{},
+      el('thead',{},el('tr',{},...['Pedido em','Acao','Quem (usuario do painel · IP)','Situacao','Resultado','Concluido em'].map(t=>el('th',{text:t})))),tb))):null].filter(Boolean));
+  return card;
 }
 // v3.12: lista travada de tipos de dispositivo. O cadastro de dispositivo so escolhe daqui e os filtros do
 // Inventario saem daqui. Sai da lista so tipo sem uso; PC (agente) e Roteador principal sao fixos.
@@ -1688,7 +1785,7 @@ async function telaSaudePC(id){
   const evs=el('div',{class:'card'},el('h2',{},'Historico de programas',el('span',{class:'mut peq',text:'instalados, atualizados e removidos neste PC'})));
   if(!d.eventos_apps.length)evs.append(el('p',{class:'mut peq',text:'Nenhuma mudanca desde a primeira lista'+(d.apps.length?' (vista em '+dd(d.apps.reduce((a,b)=>a.visto_desde<b.visto_desde?a:b).visto_desde)+').':'.')}));
   for(const e of d.eventos_apps)evs.append(linhaEvento(e,false));
-  app.replaceChildren(topo,arm,hist,mem,rede,procs,cartaoServicosPC(d,id),el('div',{class:'grid2'},apps,evs));
+  app.replaceChildren(topo,cartaoAcoesPC(d,id),arm,hist,mem,rede,procs,cartaoServicosPC(d,id),el('div',{class:'grid2'},apps,evs));
   if(d.rede_serie.length){const S=d.rede_serie;
     grafico(gN,{labels:S.map(x=>x.ts),altura:190,ymin:0,fmtX:horas<=24?(t=>t.slice(11,16)):(t=>t.slice(8,10)+'/'+t.slice(5,7)),fmtDica:t=>dh(t),
       series:[{nome:'Download',cor:'#2b8fd6',tipo:'area',vals:S.map(x=>x.rx),un:' Mbps',casas:2},{nome:'Upload',cor:'#f2a33a',tipo:'area',opac:.2,vals:S.map(x=>x.tx),un:' Mbps',casas:2}],
@@ -1875,7 +1972,7 @@ async function rota(){
     if(h[0]=='filial'&&estado.per.de){proxAtual=0;return}
     const mexendo=Date.now()-ultimoMovimento<8000;
     const ae=document.activeElement;
-    if($('#paleta').classList.contains('on')||mexendo&&document.querySelector('.dica[style*="block"]')||ae&&(['TEXTAREA','SELECT'].includes(ae.tagName)||ae.type=='datetime-local')){proxAtual=Date.now()+5000;return}
+    if($('#paleta').classList.contains('on')||mexendo&&document.querySelector('.dica[style*="block"]')||ae&&(['TEXTAREA','SELECT'].includes(ae.tagName)||ae.type=='datetime-local'||ae.closest&&ae.closest('.acoesPC'))){proxAtual=Date.now()+5000;return}
     proxAtual=0;await roda()},1000);
 }
 let ultimoMovimento=0;

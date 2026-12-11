@@ -1,4 +1,4 @@
-MONITOR DE FILIAIS v3.15 (08/12/2026)
+MONITOR DE FILIAIS v3.16 (11/12/2026)
 ====================================
 
 O que faz
@@ -533,6 +533,47 @@ Permissao) e na ficha do programa (linha do PC). Um PC por vez.
   - Agente: o 1.6 chega sozinho pela atualizacao automatica (copiar o
     agente\agente.ps1 novo para a pasta do servidor). PC ainda no 1.5:
     botao desligado ("precisa do agente 1.6").
+
+RENOMEAR E REINICIAR O PC PELO PAINEL (v3.16, agente 1.8)
+--------------------------------------------------------
+Na Saude do PC, cartao "Acoes no PC", logo abaixo do nome do PC (atalho:
+Inventario > PCs > clique no PC > "Renomear / reiniciar o PC"). Um PC por
+vez. So funciona com usuario e senha no painel ([web] do config.ini), como
+o reinicio de servico: fica
+registrado quem pediu e de qual IP (Auditoria, monitor.log e "Pedidos neste
+PC").
+  - Renomear: digite o nome novo. Regra do Windows: 1 a 15 caracteres, so
+    letras, numeros e hifen, sem comecar ou terminar com hifen, nao pode ser
+    so numeros. Vai em maiusculas. Recusa nome igual ao de outro PC do
+    inventario ou ja pedido para outro PC.
+    O agente usa o Rename-Computer e NAO reinicia: o nome novo so vale depois
+    do proximo reinicio. Depois do reinicio o PC continua o mesmo registro no
+    inventario (a Auditoria mostra "Nome do PC" antigo -> novo).
+    PC no dominio: se o dominio recusar (ex. "Acesso negado"), o erro do
+    Windows aparece no pedido. O agente nao usa senha de administrador do
+    dominio.
+  - "Agendar reinicio tambem": cria um SEGUNDO pedido, de reinicio, junto
+    com o de renomear (data e hora; em branco = agora).
+  - Reiniciar o PC: escolha data e hora (ate 30 dias) ou "Reiniciar agora".
+    Na hora marcada o usuario logado recebe o aviso do Windows "A TI da
+    Supertex vai reiniciar este computador em 10 minutos..." e o PC
+    reinicia 10 min depois (shutdown /r /t 600). No PC da para cancelar
+    com "shutdown /a" (o pedido vira erro: "nao reiniciou").
+  - O agente guarda a hora no PC e confere a cada 5 min. O resultado so
+    chega depois que o PC volta (confere a hora em que o Windows ligou).
+  - PC desligado na hora marcada: o pedido nao expira; quando o PC ligar
+    depois da hora marcada, conta como feito (ja reiniciou) e nao reinicia
+    de novo.
+  - Renomear e reiniciar nao expiram (os outros pedidos expiram em 1 h).
+    Enquanto o PC nao buscou, da para cancelar ("Cancelar" na lista). O
+    reinicio so vai ao PC perto da hora (intervalo_metricas_min + 5 min
+    antes); ate la da para cancelar.
+  - Um pedido de cada por PC. Passou 45 min da hora marcada sem resultado:
+    "sem resposta" (se o resultado chegar depois, atualiza).
+  - Agente: o 1.8 chega sozinho pela atualizacao automatica. PC ainda no
+    1.7 ou antes: botoes desligados ("precisa do agente 1.8").
+  - Nao foi testado num PC de verdade (renomear e reiniciar): so com o
+    agente simulado. Fazer o piloto num PC da TI antes de usar nas filiais.
 
 PC ONLINE SEM PING (v3.15)
 --------------------------

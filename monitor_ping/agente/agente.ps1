@@ -25,11 +25,14 @@ param([switch]$Instalar, [switch]$Desinstalar, [switch]$Agora, [switch]$PosAtual
 # Desinstalar programa (v1.6): so quando o painel pede, e o painel so pede para programa NEGADO neste PC.
 #   O servidor manda nome e versao; o comando de desinstalacao vem do registro deste PC (MSI ou o modo
 #   silencioso do proprio programa). Sem modo silencioso: nada feito. Nunca reinicia o PC.
+# Windows 7 (v1.7): precisa do WMF 5.1 (PowerShell 5.1) e do .NET 4.8. Sem os comandos do Windows 8+,
+#   a tarefa agendada e criada pelo schtasks (XML), o consumo de rede vem do .NET e o tipo de inicio
+#   dos servicos vem do WMI. O tipo do disco (SSD/HD) fica em branco no Windows 7.
 # Desinstalar: desinstalar_agente.bat (como administrador) ou pelo painel do monitor.
 # Gerado pelo Monitor de Filiais em __GERADO__ para __SERVIDOR__
 # ============================================================================================
 $ErrorActionPreference = 'Stop'
-$AgenteVersao = '1.6'
+$AgenteVersao = '1.7'
 $Servidor = '__SERVIDOR__'
 $Chave = '__CHAVE__'
 $Pino = '__PINO__'
@@ -320,6 +323,11 @@ function Coletar-Apps {
 # e o maior trecho (pico). Contador que voltou (reinicio, outra placa) ou intervalo fora do normal: o
 # trecho e descartado, nunca inventado.
 function Ler-Contadores-Rede {
+    if (Get-Command Get-NetRoute -ErrorAction SilentlyContinue) { return Ler-Contadores-Rede-Win8 }
+    return Ler-Contadores-Rede-Win7
+}
+
+function Ler-Contadores-Rede-Win8 {
     try {
         $rota = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop |
             Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric } | Select-Object -First 1
@@ -332,6 +340,26 @@ function Ler-Contadores-Rede {
         if (-not $s) { return $null }
         return @{ placa = (Txt $ad.InterfaceDescription); rx = [double]$s.ReceivedBytes; tx = [double]$s.SentBytes; ts = Get-Date }
     } catch { return $null }
+}
+
+# v1.7 (Windows 7, sem Get-NetRoute/MSFT_NetAdapter): a placa e a do gateway de menor metrica (WMI) e os
+# bytes vem do .NET. No Windows 7 esse contador e de 32 bits: volta a zero a cada 4 GB e o trecho em que
+# voltou e descartado pela regra de sempre (nunca inventado).
+function Ler-Contadores-Rede-Win7 {
+    try {
+        $cfg = @(Ler-Wmi 'Win32_NetworkAdapterConfiguration' 'IPEnabled = TRUE' | Where-Object { $_.DefaultIPGateway } |
+            Sort-Object { [int]$_.IPConnectionMetric }) | Select-Object -First 1
+        if (-not $cfg) { return $null }
+        foreach ($ni in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            $p4 = $null
+            try { $p4 = $ni.GetIPProperties().GetIPv4Properties() } catch {}
+            if ($p4 -and [int]$p4.Index -eq [int]$cfg.InterfaceIndex) {
+                $s = $ni.GetIPv4Statistics()
+                return @{ placa = (Txt $ni.Description); rx = [double]$s.BytesReceived; tx = [double]$s.BytesSent; ts = Get-Date }
+            }
+        }
+    } catch {}
+    return $null
 }
 
 function Amostrar-Rede($est) {
@@ -356,6 +384,20 @@ function Amostrar-Rede($est) {
 
 # Servicos da lista do painel (o servidor manda a lista em toda resposta). Nome exato, sem curingas.
 $ReServico = '^[A-Za-z0-9_.$\- ]{1,80}$'
+
+# v1.7: o .NET antigo (Windows 7 sem .NET 4.6.1+) nao tem StartType: le do WMI (Win32_Service.StartMode)
+$script:ModosWmi = $null
+function Tipo-Inicio($s) {
+    $t = [string]$s.StartType
+    if ($t) { return $t }
+    if ($null -eq $script:ModosWmi) {
+        $script:ModosWmi = @{}
+        foreach ($w in (Ler-Wmi 'Win32_Service')) { $script:ModosWmi[([string]$w.Name).ToLower()] = [string]$w.StartMode }
+    }
+    $m = $script:ModosWmi[([string]$s.ServiceName).ToLower()]
+    switch ($m) { 'Auto' { return 'Automatic' } 'Unknown' { return '' } default { return [string]$m } }
+}
+
 function Coletar-Servicos($Nomes) {
     $lista = @(@($Nomes) | Where-Object { $_ -and ([string]$_) -match $ReServico })
     $r = @()
@@ -364,7 +406,7 @@ function Coletar-Servicos($Nomes) {
     foreach ($s in @(Get-Service -ErrorAction SilentlyContinue)) { $todos[$s.ServiceName.ToLower()] = $s }
     foreach ($n in $lista) {
         $s = $todos[([string]$n).ToLower()]
-        if ($s) { $r += [ordered]@{ nome = $s.ServiceName; exibicao = (Txt $s.DisplayName); status = [string]$s.Status; inicio = [string]$s.StartType } }
+        if ($s) { $r += [ordered]@{ nome = $s.ServiceName; exibicao = (Txt $s.DisplayName); status = [string]$s.Status; inicio = (Tipo-Inicio $s) } }
         else { $r += [ordered]@{ nome = [string]$n; exibicao = ''; status = 'NaoExiste'; inicio = '' } }
     }
     return ,$r
@@ -373,7 +415,7 @@ function Coletar-Servicos($Nomes) {
 # Para e liga de novo (60 s para cada passo). Servicos que dependem dele e estavam rodando sao religados.
 function Reiniciar-Servico([string]$Nome) {
     $s = Get-Service -Name $Nome -ErrorAction Stop
-    if ([string]$s.StartType -eq 'Disabled') { throw 'servico desativado (tipo de inicio Desativado); nada feito' }
+    if ((Tipo-Inicio $s) -eq 'Disabled') { throw 'servico desativado (tipo de inicio Desativado); nada feito' }
     $dep = @($s.DependentServices | Where-Object { $_.Status -eq 'Running' })
     $t = [TimeSpan]::FromSeconds(60)
     $antes = [string]$s.Status
@@ -730,7 +772,10 @@ function Pos-Atualizacao([string]$Anterior) {
     Escrever-Log "Atualizacao concluida: $Anterior -> $AgenteVersao."
 }
 
+$TarefaDescricao = 'Supertex - agente corporativo de inventario. Envia dados de rede, sistema, hardware, espaco em disco, memoria e programas instalados ao Monitor de Filiais da TI. Nao coleta senhas nem arquivos. Pasta: C:\ProgramData\Supertex\AgenteInventario'
+
 function Registrar-Tarefa {
+    if (-not (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)) { Registrar-Tarefa-Xml; return }
     $acao = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
         -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Pasta\agente.ps1`""
     $noBoot = New-ScheduledTaskTrigger -AtStartup
@@ -740,7 +785,56 @@ function Registrar-Tarefa {
         -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Hidden
     Register-ScheduledTask -TaskName $TarefaNome -TaskPath $TarefaPasta -Action $acao -Trigger $noBoot, $repete `
         -Principal $quem -Settings $conf -Force -ErrorAction Stop `
-        -Description 'Supertex - agente corporativo de inventario. Envia dados de rede, sistema, hardware, espaco em disco, memoria e programas instalados ao Monitor de Filiais da TI. Nao coleta senhas nem arquivos. Pasta: C:\ProgramData\Supertex\AgenteInventario' | Out-Null
+        -Description $TarefaDescricao | Out-Null
+}
+
+# v1.7 (Windows 7, sem o modulo ScheduledTasks): a mesma tarefa pelo schtasks com XML (esquema 1.2):
+# SYSTEM, mais alto privilegio, ao ligar e a cada 5 min sem fim, limite de 10 min, nao duplica,
+# roda se perdeu o horario, na bateria tambem, oculta.
+function Xml-Tarefa([string]$Usuario = 'S-1-5-18', [string]$Script = "$Pasta\agente.ps1") {
+    $x = { param($s) [Security.SecurityElement]::Escape([string]$s) }
+    $exe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $arg = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Script`""
+    $inicio = (Get-Date).AddMinutes(5).ToString('yyyy-MM-ddTHH:mm:ss')
+    return @"
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>$(& $x $TarefaDescricao)</Description></RegistrationInfo>
+  <Triggers>
+    <BootTrigger><Enabled>true</Enabled></BootTrigger>
+    <TimeTrigger>
+      <Repetition><Interval>PT5M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
+      <StartBoundary>$inicio</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author"><UserId>$(& $x $Usuario)</UserId><RunLevel>HighestAvailable</RunLevel></Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <Hidden>true</Hidden>
+    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec><Command>$(& $x $exe)</Command><Arguments>$(& $x $arg)</Arguments></Exec>
+  </Actions>
+</Task>
+"@
+}
+
+function Registrar-Tarefa-Xml([string]$Nome = "$TarefaPasta$TarefaNome", [string]$Usuario = 'S-1-5-18') {
+    $arq = Join-Path $Pasta 'tarefa.xml'
+    $ErrorActionPreference = 'Continue'   # aviso do schtasks no stderr nao vira excecao: vale o codigo de saida
+    try {
+        [IO.File]::WriteAllText($arq, (Xml-Tarefa $Usuario), [Text.Encoding]::Unicode)
+        $saida = & schtasks.exe /Create /TN $Nome /XML $arq /F 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "schtasks falhou ($LASTEXITCODE): $((@($saida) | ForEach-Object { if ($_ -is [Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string]$_ } } | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne 'System.Management.Automation.RemoteException' }) -join ' ')" }
+    } finally { Remove-Item $arq -Force -ErrorAction SilentlyContinue }
 }
 
 function Instalar-Agente {

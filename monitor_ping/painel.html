@@ -75,6 +75,7 @@ tr.clic{cursor:pointer}tr.clic:hover td{background:rgba(43,143,214,.08)}tr.sel t
 .st.OK{background:rgba(43,143,214,.16);color:var(--pri-ll)}
 .st.FORA{background:var(--sec);color:#fff;animation:pulso 1.6s infinite}.st.FORA:before{background:#fff}
 .st.FALHANDO{background:rgba(242,163,58,.16);color:var(--amb)}
+.st.ONLINE{background:rgba(46,180,140,.16);color:#5fd3b5}
 .st.NOVO,.st.PAUSADO,.st.SEM{background:var(--cinza);color:var(--mut)}
 .abaixo{color:var(--sec-l);font-weight:600}.mut{color:var(--mut)}.peq{font-size:12px}
 button,input,select,textarea{font:inherit;padding:7px 11px;border:1px solid var(--bd2);border-radius:8px;background:var(--bg2);color:var(--tx)}
@@ -356,7 +357,7 @@ const metaTxt=()=>fmt(META,1).replace(',0','')+'%';
 const ehPC=x=>x&&x.origem=='agente';  // PC cadastrado pelo agente: so registro
 const nomeDisp=d=>(d.tipo||'Dispositivo')+(d.nome?' - '+d.nome:'');
 function haQuanto(s){if(!s)return'';const m=Math.round((Date.now()-parseLocal(s))/60000);if(m<1)return'agora';if(m<60)return'ha '+m+' min';const h=Math.floor(m/60);if(h<24)return'ha '+h+' h'+(m%60?' '+(m%60)+' min':'');const d=Math.floor(h/24);return'ha '+d+' dia'+(d>1?'s':'')}
-function badge(st,extra){const c=st=='SEM ROTEADOR'?'SEM':st;return el('span',{class:'st '+c,text:st+(extra||'')})}
+function badge(st,extra){const c=st=='SEM ROTEADOR'?'SEM':st;return el('span',{class:'st '+c,text:st+(extra||''),title:st=='ONLINE'?'Ligado: o agente mandou dados ha pouco, mas o PC nao responde ao ping (firewall do Windows)':null})}
 function celDisp(v){return el('td',{class:'n'+(v!=null&&v<META?' abaixo':''),text:pct(v)})}
 async function api(m,u,b){const r=await fetch(u,{method:m,headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.erro||('erro '+r.status));return j}
 function toast(txt,vermelho){const t=el('div',{class:'toast'+(vermelho?' r':'')},txt);$('#toasts').append(t);setTimeout(()=>{t.style.transition='opacity .5s';t.style.opacity=0;setTimeout(()=>t.remove(),500)},7000)}
@@ -370,7 +371,7 @@ function corDisp(d){
 }
 function corBatida(d,perda){return d==null?'#16293b':d>=100?(perda>0?'#f2a33a':'#2b8fd6'):d<=0?'#E31E24':mix('#E31E24','#f2a33a',d/100)}
 function legenda(){return el('div',{class:'leg'},el('span',{},el('i',{style:'background:#2b8fd6'}),'100%'),el('span',{},el('i',{style:'background:#163f63'}),'na meta ('+metaTxt()+')'),el('span',{},el('i',{style:'background:#6a1a1e'}),'abaixo da meta'),el('span',{},el('i',{style:'background:#E31E24'}),'10 pontos ou mais abaixo'),el('span',{},el('i',{style:'background:#16293b'}),'sem medicao'))}
-function corStatus(st){return st=='OK'?'#2b8fd6':st=='FORA'?'#E31E24':st=='FALHANDO'?'#f2a33a':'#3a5269'}
+function corStatus(st){return st=='OK'?'#2b8fd6':st=='ONLINE'?'#2eb48c':st=='FORA'?'#E31E24':st=='FALHANDO'?'#f2a33a':'#3a5269'}
 
 // ================================================================ RELOGIO, ANEL DE ATUALIZACAO, FAVICON
 setInterval(()=>{const d=new Date();$('#relogio').textContent=pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());
@@ -553,7 +554,7 @@ function cartaoFilial(f){
   const spark=el('div',{class:'spark',html:sparkline(serie.map(x=>x.ms),f.status=='FORA'?'#E31E24':'#2b8fd6')});
   const dots=el('div',{class:'dots'});
   f.dispositivos.filter(d=>!ehPC(d)).forEach(d=>dots.append(el('span',{class:'dot',style:`background:${corStatus(d.status)}`,title:nomeDisp(d)+' · '+d.endereco+' · '+d.status})));
-  if(f.qtd_pcs)dots.append(el('span',{class:'peq mut',style:'margin-left:6px',title:'PCs do inventario respondendo ao ping (so registro)',text:'🖥 '+f.pcs_ok+'/'+f.qtd_pcs}));
+  if(f.qtd_pcs)dots.append(el('span',{class:'peq mut',style:'margin-left:6px',title:'PCs do inventario ligados: respondendo ao ping ou ONLINE pelo agente (so registro)',text:'🖥 '+f.pcs_ok+'/'+f.qtd_pcs}));
   return el('div',{class:'fc '+(f.status||''),onclick:()=>location.hash='#/filial/'+f.id},
     el('div',{class:'top'},el('div',{},el('div',{class:'nm',text:f.nome}),el('div',{class:'sub',text:[f.operadora,p&&p.endereco].filter(Boolean).join(' · ')||'sem roteador principal'})),badge(f.status)),
     el('div',{class:'met'},el('div',{class:'lat'},p&&p.status=='OK'?fmt(p.ultimo_ms,0):'—',el('small',{text:' ms'})),spark),
@@ -796,7 +797,7 @@ function desenharPinos(d){
     const pop=`<div style="min-width:220px"><b style="font-size:15px">${esc(f.nome)}</b> <span class="st ${st=='SEM ROTEADOR'?'SEM':esc(st)}">${esc(st)}</span><br>
       <span class="mut">${esc(f.local||'')}</span><br>
       ${p?`Roteador ${esc(p.endereco)}: ${st=='OK'?'<b>'+fmt(p.ultimo_ms,0)+' ms</b>, perda '+fmt(p.perda,0)+'%':st=='FORA'?'<b style="color:#ff4a50">sem link desde '+esc(dh(p.fora_desde))+'</b>':esc(st)}<br>`:''}
-      ${outros.length?`Outros dispositivos: ${ok}/${outros.length} respondendo<br>`:''}${f.qtd_pcs?`PCs (inventario): ${f.pcs_ok}/${f.qtd_pcs} respondendo<br>`:''}
+      ${outros.length?`Outros dispositivos: ${ok}/${outros.length} respondendo<br>`:''}${f.qtd_pcs?`PCs (inventario): ${f.pcs_ok}/${f.qtd_pcs} ligados<br>`:''}
       Hoje ${pct(f.disp_hoje,1)||'-'} · 30 dias ${pct(f.disp_d30,1)||'-'}${f.operadora?' · '+esc(f.operadora):''}<br>
       <a href="#/filial/${f.id}">Abrir a filial →</a></div>`;
     L.marker([f.lat,f.lon],{icon,zIndexOffset:(ordem[st]??0)*500,riseOnHover:true}).bindPopup(pop).addTo(cam);
@@ -885,7 +886,7 @@ async function telaFilial(fid,soGraficos){
   for(const x of f.dispositivos){
     tb.append(el('tr',{class:'clic'+(x.id==hid?' sel':''),onclick:()=>{estado.disp[fid]=x.id;telaFilial(fid)}},
       el('td',{},badge(x.status,x.status=='FALHANDO'?' '+x.falhas:'')),el('td',{},el('b',{text:x.tipo}),x.principal?el('span',{class:'peq',style:'color:var(--sec-l);margin-left:6px',text:'★ principal'}):null,tagsAgente(x)),el('td',{text:x.nome}),el('td',{class:'mut',text:x.endereco}),
-      el('td',{class:'n',text:x.status=='OK'?fmt(x.ultimo_ms,0):''}),el('td',{class:'n'+(x.perda>0?' abaixo':''),text:x.status=='OK'&&x.perda!=null?fmt(x.perda,0)+'%':''}),el('td',{class:'n',text:x.status=='OK'?fmt(x.jitter,1):''}),celDisp(x.disp_24h),el('td',{text:x.alarme&&!ehPC(x)?'🔔':'—',title:ehPC(x)?'PC do inventario: so registro, nunca toca alarme':x.alarme?'toca o alarme quando cair':'sem alarme'}),el('td',{class:'mut peq',text:x.status=='FORA'?'desde '+dh(x.fora_desde):haQuanto(x.ultimo_ping)})))}
+      el('td',{class:'n',text:x.status=='OK'?fmt(x.ultimo_ms,0):''}),el('td',{class:'n'+(x.perda>0?' abaixo':''),text:x.status=='OK'&&x.perda!=null?fmt(x.perda,0)+'%':''}),el('td',{class:'n',text:x.status=='OK'?fmt(x.jitter,1):''}),celDisp(x.disp_24h),el('td',{text:x.alarme&&!ehPC(x)?'🔔':'—',title:ehPC(x)?'PC do inventario: so registro, nunca toca alarme':x.alarme?'toca o alarme quando cair':'sem alarme'}),el('td',{class:'mut peq',text:x.status=='FORA'?'desde '+dh(x.fora_desde):x.status=='ONLINE'&&x.agente?'agente '+haQuanto(x.agente.ultimo_envio)+' · sem ping':haQuanto(x.ultimo_ping)})))}
   if(!f.dispositivos.length)tb.append(el('tr',{},el('td',{colspan:10,class:'mut'},'Nenhum dispositivo. ',el('a',{href:'#/cadastro/'+f.id,text:'Cadastrar'}))));
   const disps=el('div',{class:'card'},el('h2',{},'Dispositivos',el('span',{class:'mut peq',text:'clique para ver os graficos'})),el('div',{class:'tw'},el('table',{},el('thead',{},el('tr',{},...['Status','Tipo','Nome','Endereco'].map(t=>el('th',{text:t})),...['Lat. ms','Perda','Jitter','24 h'].map(t=>el('th',{class:'n',text:t})),el('th',{text:'Alarme'}),el('th',{text:'Ultimo ping'}))),tb)));
   const ini=new Date(+mes.slice(0,4),+mes.slice(5,7)-1,1),off=(ini.getDay()+6)%7,pd={};d.dias.forEach(x=>pd[x.dia]=x);
@@ -1024,7 +1025,7 @@ async function telaInventarioPCs(cab,eq){
     tb.replaceChildren();
     for(const i of lista){const x=i.dados,par=haDias(i.ultimo_envio)>=1;
       const tr=el('tr',{class:'clic'+(abertos.has(i.id)?' sel':''),onclick:()=>{abertos.has(i.id)?abertos.delete(i.id):abertos.add(i.id);desenhar()}},
-        el('td',{},el('span',{class:'dot',style:'background:'+(i.status?corStatus(i.status):'#3a5269'),title:i.status?'ping: '+i.status:'sem filial: nao e pingado'})),
+        el('td',{},el('span',{class:'dot',style:'background:'+(i.status?corStatus(i.status):'#3a5269'),title:i.status=='ONLINE'?'ligado: o agente enviou ha pouco, mas nao responde ao ping':i.status?'ping: '+i.status:'sem filial: nao e pingado'})),
         el('td',{},el('b',{text:i.hostname}),el('span',{class:'tag'+(desat(i)?' a':''),title:!desat(i)?'agente na versao publicada':semAuto(i.dados.agente_versao)?'agente '+i.dados.agente_versao+' nao tem atualizacao automatica (comecou na 1.2): rode o .bat do Cadastro uma vez neste PC; depois ele se atualiza sozinho':'agente '+i.dados.agente_versao+'; publicada no servidor: '+pub+(d.agente.atualizar?' (atualiza sozinho no proximo envio)':' (atualizacao automatica desligada: rodar o .bat)'),text:'v'+(i.dados.agente_versao||'?')}),pub&&semAuto(i.dados.agente_versao)?el('span',{class:'tag r',title:'este agente nao se atualiza sozinho',text:'rodar o .bat'}):null,/falhou/.test(i.dados.atualizacao||'')?el('span',{class:'tag r',title:i.dados.atualizacao,text:'atualizacao falhou'}):null,i.desinstalar?el('span',{class:'tag r',text:'desinstalando'}):null,i.ip_desatualizado?el('span',{class:'tag a',text:'IP desatualizado'}):null,el('small',{text:[x.fabricante,x.modelo].filter(Boolean).join(' ')})),
         el('td',{},celUsuario(i)),
         el('td',{},i.filial?el('span',{text:i.filial}):el('span',{class:'abaixo',text:'sem filial'}),el('small',{text:'gw '+(i.gateway||'-')})),
@@ -1043,7 +1044,7 @@ async function telaInventarioPCs(cab,eq){
   desenhar();
   const foco=document.activeElement&&document.activeElement.placeholder==busca.placeholder;
   app.replaceChildren(cab,
-    el('div',{class:'kpis'},k(I.length,'PCs no inventario'),k(I.filter(i=>i.status=='OK').length,'respondendo ao ping agora'),k(parados.length,'agente parado ha mais de 1 dia',parados.length>0,()=>{estado.invFiltro='parados';telaInventario()}),k(d.pendentes.length,'gateways sem filial',d.pendentes.length>0,()=>location.hash='#/cadastro'),
+    el('div',{class:'kpis'},k(I.length,'PCs no inventario'),k(I.filter(i=>i.status=='OK').length,'respondendo ao ping agora'),k(I.filter(i=>i.status=='ONLINE').length,'ligados sem ping (agente enviou ha pouco)'),k(parados.length,'agente parado ha mais de 1 dia',parados.length>0,()=>{estado.invFiltro='parados';telaInventario()}),k(d.pendentes.length,'gateways sem filial',d.pendentes.length>0,()=>location.hash='#/cadastro'),
       k(I.filter(desat).length,'agente desatualizado (publicada '+(pub||'-')+')',I.filter(desat).length>0,()=>{estado.invFiltro='desat';telaInventario()})),
     el('div',{class:'card'},el('h2',{},'Inventario de PCs',el('span',{class:'mut peq',text:'enviado pelo agente de cada computador · clique na linha para ver tudo'}),el('span',{class:'dir'},el('a',{href:'/inventario.csv'},el('button',{class:'p',text:'⬇ Excel (CSV)'})),el('a',{href:'#/cadastro'},el('button',{class:'l',text:'Instalador do agente'})))),
       el('div',{class:'barra'},...filtros.map(([kf,t,n])=>el('span',{class:'fchip'+(filtro==kf?' at':'')+(kf!='todos'&&n?' vermelho':''),onclick:()=>{estado.invFiltro=kf;telaInventario()}},t,el('b',{text:n}))),busca),
@@ -1079,7 +1080,7 @@ async function telaInventario(){
   const fora=sel.filter(x=>x.status=='FORA'||x.status=='FALHANDO').length;
   const foco=document.activeElement&&document.activeElement.placeholder==busca.placeholder;
   app.replaceChildren(el('div',{class:'kpis'},k(sel.length,tipoSel=='Todos'?'equipamentos no inventario':tipoSel+' no inventario'),
-    k(sel.filter(x=>x.status=='OK').length,'respondendo ao ping agora'),k(fora,'sem resposta agora (falhando ou fora)',fora>0),
+    k(sel.filter(x=>x.status=='OK').length,'respondendo ao ping agora'),k(sel.filter(x=>x.status=='ONLINE').length,'ligados sem ping (agente enviou ha pouco)'),k(fora,'sem resposta agora (falhando ou fora)',fora>0),
     k(new Set(sel.filter(x=>x.filial_id).map(x=>x.filial_id)).size,'filiais com '+(tipoSel=='Todos'?'equipamento':tipoSel)),k(sel.filter(x=>x.inv_id).length,'PCs com agente')),cab);
   if(foco){busca.focus();busca.setSelectionRange(busca.value.length,busca.value.length)}
 }
@@ -1429,7 +1430,7 @@ function corpoCatalogo(d){
   const FIL={ag:['Aguardando definicao',x=>x.situacao=='aguardando'],sim:['Permitidos',x=>x.situacao=='permitido'],neg:['Negados',x=>x.situacao=='negado'],exc:['Com excecao',x=>x.com_excecao],todos:['Todos',()=>true]};
   const filtro=FIL[estado.progFiltro]?estado.progFiltro:'ag';
   const busca=el('input',{placeholder:'🔍 programa, fabricante, versao...',value:estado.catBusca||'',style:'max-width:300px'});
-  const lote=el('span',{style:'margin-left:auto;display:flex;gap:6px'});
+  const lote=el('span',{style:'display:flex;gap:6px'});
   const fch=k=>el('span',{class:'fchip'+(filtro==k?' at':''),onclick:()=>{estado.progFiltro=k;rota()}},FIL[k][0],el('b',{text:d.itens.filter(FIL[k][1]).length}));
   const lista=()=>{const q=(estado.catBusca||'').trim().toLowerCase();
     return d.itens.filter(x=>FIL[filtro][1](x)&&(!q||[x.base,x.fabricante,...x.nomes,...x.versoes].join(' ').toLowerCase().includes(q)))};
@@ -1443,13 +1444,13 @@ function corpoCatalogo(d){
         :[botao(x.situacao=='permitido'?'Negar':'Permitir',[x.id],x.situacao=='permitido'?'negado':'permitido'),' ',botao('↺',[x.id],'aguardando')];
       if(x.situacao!='aguardando')acoes[2].title='voltar para aguardando definicao';
       tb.append(el('tr',{},
+        el('td',{style:'white-space:nowrap'},...acoes),
         el('td',{},el('a',{href:'#/programa/'+x.id,title:'abrir a ficha: setores, PCs e excecoes',style:'color:var(--pri-ll)'},el('b',{text:x.base})),el('small',{class:'mut',style:'display:block',title:x.nomes.join('\n'),text:x.versoes.length?'versoes: '+x.versoes.join(', '):'nao esta instalado agora'})),
         el('td',{class:'mut',text:x.fabricante||'(sem fabricante)'}),
         el('td',{class:'n',text:x.pcs}),
         el('td',{},tagSit(x.situacao,x.com_excecao?x.diferentes:0)),
         el('td',{},ex?el('a',{href:'#/programa/'+x.id,style:'color:var(--pri-ll)',text:ex}):el('span',{class:'mut',text:'-'})),
-        el('td',{class:'mut',text:dd(x.primeiro_visto)}),
-        el('td',{style:'text-align:right;white-space:nowrap'},...acoes)));
+        el('td',{class:'mut',text:dd(x.primeiro_visto)})));
     }
     if(!L.length)tb.append(el('tr',{},el('td',{colspan:7,class:'mut',text:d.itens.length?'Nenhum programa neste filtro.':'O catalogo ainda esta vazio: ele se monta com a lista de programas que os agentes mandam.'})));
     cont.textContent=L.length+' programa(s)'+(L.length>500?' (mostrando 500)':'');
@@ -1460,8 +1461,8 @@ function corpoCatalogo(d){
       filtro!='neg'?el('button',{class:filtro=='ag'?'l':'p',text:'Negar os '+L.length+' listados',onclick:conf('negado')}):null].filter(Boolean)));
   }
   busca.oninput=()=>{estado.catBusca=busca.value;desenhar()};desenhar();
-  return [el('div',{class:'barra'},...Object.keys(FIL).map(fch),busca,cont,lote),
-    el('div',{class:'tw',style:'max-height:520px;overflow:auto'},el('table',{},el('thead',{},el('tr',{},...['Programa','Fabricante','PCs','Situacao','Excecoes','Visto desde','Definir para todos'].map(x=>el('th',{text:x})))),tb))];
+  return [el('div',{class:'barra'},...Object.keys(FIL).map(fch),lote,busca,cont),
+    el('div',{class:'tw',style:'max-height:520px;overflow:auto'},el('table',{},el('thead',{},el('tr',{},...['Definir para todos','Programa','Fabricante','PCs','Situacao','Excecoes','Visto desde'].map(x=>el('th',{text:x})))),tb))];
 }
 async function corpoExcecoes(){
   let d;try{d=await api('GET','/api/programas/excecoes')}catch(e){return [el('p',{class:'msg',text:'Excecoes: '+e.message+(e.message=='nao encontrado'?' (o monitor ainda roda a versao antiga: Cadastro > Encerrar monitor e aguarde ate 5 min)':'')})]}

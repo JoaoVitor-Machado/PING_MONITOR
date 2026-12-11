@@ -1,4 +1,4 @@
-MONITOR DE FILIAIS v3.14 (07/12/2026)
+MONITOR DE FILIAIS v3.15 (08/12/2026)
 ====================================
 
 O que faz
@@ -100,6 +100,7 @@ Instalar num PC
      O .bat ja vem com o endereco do servidor, a chave e o certificado.
   2. No PC: botao direito no .bat > Executar como administrador. Uma vez so.
      Por GPO/script de inicializacao: instalar_agente.bat /silencioso
+     Windows 7: antes, .NET 4.8 e WMF 5.1 (ver WINDOWS 7, v3.15).
   3. Ele instala em C:\ProgramData\Supertex\AgenteInventario (so SYSTEM e
      Administradores acessam), cria a tarefa agendada
      "\Supertex\Agente de Inventario" (conta SYSTEM, sem janela, ao ligar e
@@ -530,8 +531,82 @@ Permissao) e na ficha do programa (linha do PC). Um PC por vez.
   - Nao impede reinstalar: se o usuario instalar de novo, o aviso de
     programa negado volta.
   - Agente: o 1.6 chega sozinho pela atualizacao automatica (copiar o
-    agentegente.ps1 novo para a pasta do servidor). PC ainda no 1.5:
+    agente\agente.ps1 novo para a pasta do servidor). PC ainda no 1.5:
     botao desligado ("precisa do agente 1.6").
+
+PC ONLINE SEM PING (v3.15)
+--------------------------
+O firewall do Windows vem com o ping de entrada desligado: o PC pinga os
+outros, mas nao responde ao ping do servidor. Antes esses PCs apareciam FORA
+mesmo ligados. Agora, PC com agente que nao responde ao ping mas mandou
+dados ha pouco aparece ONLINE (selo verde-azulado; ao passar o mouse:
+"agente mandou dados ha pouco, mas nao responde ao ping").
+  - "Ha pouco" = 2 x intervalo_metricas_min do config.ini (padrao 15 min,
+    entao 30 min). Mudou o intervalo, a janela acompanha.
+  - Passou da janela sem o agente enviar e sem ping: FORA, como antes.
+  - Vale no Inventario (geral e de PCs), na pagina da filial, na Saude dos
+    PCs e no contador de PCs ligados da Visao geral/Mapa. Kpi novo
+    "ligados sem ping (agente enviou ha pouco)".
+  - So na hora de mostrar: o ping continua gravado como falhou (grafico e
+    24 h do PC iguais). PC nunca toca alarme (como antes).
+  - Nada muda nos PCs; o firewall deles continua como esta.
+
+WINDOWS 7 (v3.15, agente 1.7)
+-----------------------------
+O agente roda no Windows 7 SP1 depois de duas instalacoes da Microsoft:
+.NET Framework 4.8 e WMF 5.1 (PowerShell 5.1). O Windows 7 vem com o
+PowerShell 2.0, que nao roda o agente. Windows 8.1, 10 e 11 nao mudam.
+  - Servidor: a porta dos agentes aceita tambem as duas cifras que o
+    Windows 7 usa no TLS 1.2 (ECDHE-RSA-AES256-SHA e ECDHE-RSA-AES128-SHA).
+    Continua so TLS 1.2 ou mais novo; Windows 10/11 continuam em GCM.
+  - instalar_agente.bat: PC sem PowerShell 4 ou mais novo, ou sem .NET 4.5
+    ou mais novo, para logo no inicio com a mensagem do que instalar
+    (codigo de saida 3), em vez de falhar no meio.
+  - Agente 1.7 (chega sozinho nos PCs com 1.6): no Windows 7 a tarefa
+    agendada e criada pelo schtasks (mesma configuracao: SYSTEM, ao ligar e
+    a cada 5 min, limite de 10 min), o consumo de rede vem do .NET e o tipo
+    de inicio dos servicos vem do WMI. O tipo do disco (SSD/HD) fica em
+    branco no Windows 7 (ele nao informa).
+  - Consumo de rede no Windows 7: o contador e de 32 bits e volta a zero a
+    cada 4 GB acumulados; o trecho de 5 min em que voltou e descartado.
+
+Preparar os Windows 7 por GPO (agente\preparar_win7.bat)
+  1. Baixar do site da Microsoft e por numa pasta de rede (permissao de
+     leitura para "Computadores do dominio"):
+       ndp48-x86-x64-allos-enu.exe ........ .NET Framework 4.8 (offline)
+       Win7AndW2K8R2-KB3191566-x64.msu .... WMF 5.1 64 bits (tirar de dentro
+                                            do Win7AndW2K8R2-KB3191566-x64.zip)
+       Win7-KB3191566-x86.msu ............. WMF 5.1 32 bits (tirar de dentro
+                                            do Win7-KB3191566-x86.zip), so se
+                                            houver Windows 7 32 bits
+  2. Copiar o preparar_win7.bat para a mesma pasta.
+  3. GPO dos Windows 7: Configuracao do Computador > Politicas >
+     Configuracoes do Windows > Scripts > Inicializacao: preparar_win7.bat,
+     com a pasta de rede no campo de parametros.
+  4. Na inicializacao seguinte ele instala o que faltar e NAO reinicia. O
+     .NET pode levar varios minutos na tela "Aplicando configuracoes do
+     computador". Depois do proximo reinicio o PowerShell 5.1 vale e o
+     instalar_agente.bat /silencioso (GPO do agente) instala o agente.
+  5. Log de cada PC: C:\ProgramData\Supertex\preparar_win7.log. Codigos:
+     0 = ok; 3010 = ok, falta reiniciar; 2359302 = WMF ja instalado,
+     esperando reinicio; outro numero = erro (tenta de novo no proximo
+     reinicio). PC que nao e Windows 7: o script nao faz nada.
+  Cuidados:
+  - Piloto em 1 PC antes de aplicar nos outros.
+  - O Windows espera no maximo 10 min pelos scripts de inicializacao da
+    GPO (padrao). Se o .NET passar disso, a proxima inicializacao continua:
+    o script pula o que ja estiver instalado.
+  - Precisa do Service Pack 1 (build 7601); sem ele o log avisa e para.
+  - PC com o WMF 3.0 (KB2506143) e erro na instalacao do WMF 5.1: pode ser
+    preciso desinstalar o WMF 3.0 antes. Conferir na documentacao da
+    Microsoft do WMF 5.1 (nao foi testado aqui).
+Um PC so, a mao: instalar o .NET 4.8, depois o .msu do WMF 5.1, reiniciar e
+rodar o instalar_agente.bat como administrador. Conferir: no PowerShell,
+$PSVersionTable.PSVersion mostra 5.1.
+Testado aqui por simulacao (TLS com as cifras do Windows 7, agente sem os
+comandos do Windows 8+, tarefa validada pelo Agendador do Windows,
+preparar_win7.bat com instaladores falsos). Nao foi testado num Windows 7
+de verdade: o piloto confirma.
 
 INVENTARIO GERAL E TIPOS DE DISPOSITIVO (v3.12)
 -----------------------------------------------
@@ -617,6 +692,8 @@ Arquivos
   monitor.db ........... historico (SQLite)
   monitor.log .......... quedas, retornos e erros
   agente\ .............. modelos do agente (o painel gera o .bat pronto)
+  agente\preparar_win7.bat
+                         prepara o Windows 7 para o agente (v3.15, GPO)
   (no monitor.db, v3.3) pc_volumes, pc_volumes_dia, pc_metricas, pc_ram_dia,
                          pc_apps, pc_apps_eventos: saude dos PCs
   (no monitor.db, v3.7) pc_rede (1 linha por PC a cada envio, apagada junto

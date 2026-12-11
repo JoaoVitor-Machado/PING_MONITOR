@@ -24,7 +24,7 @@ Uso:
     pythonw monitor_ping.py                 (segundo plano, abre o navegador)
     python  monitor_ping.py --sem-navegador (com console, para ver o log)
 """
-VERSAO = "3.14"
+VERSAO = "3.15"
 
 import argparse
 import base64
@@ -680,6 +680,20 @@ def dispositivo_publico(h):
                 jitter=h["ultimo_jitter"], origem=h["origem"] or "")
 
 
+# v3.15: PC com agente que nao responde ao ping (firewall do Windows bloqueia o ping de entrada) mas mandou
+# dados ha pouco esta ligado: aparece ONLINE em vez de FORA/FALHANDO. Janela = 2x intervalo_metricas_min
+# (ajustada ao ligar). So na hora de mostrar: o ping continua gravado como falhou.
+JANELA_ONLINE_MIN = 30
+
+
+def status_pc(status, ultimo_envio):
+    """Status do dispositivo que tem agente: FORA/FALHANDO vira ONLINE se o agente enviou dentro da janela."""
+    if status in ("FORA", "FALHANDO") and ultimo_envio:
+        if ultimo_envio >= (datetime.now() - timedelta(minutes=JANELA_ONLINE_MIN)).strftime(FMT):
+            return "ONLINE"
+    return status
+
+
 def carregar_filiais(db: Banco):
     filiais = db.q("SELECT * FROM filiais ORDER BY nome COLLATE NOCASE")
     hosts = db.q("SELECT * FROM hosts ORDER BY principal DESC, tipo COLLATE NOCASE, nome COLLATE NOCASE, endereco")
@@ -689,6 +703,10 @@ def carregar_filiais(db: Banco):
     for h in hosts:
         d = dispositivo_publico(h)
         d["agente"] = inv.get(h["id"])
+        if d["agente"] and d["ativo"]:
+            d["status"] = status_pc(d["status"], d["agente"]["ultimo_envio"])
+            if d["status"] == "ONLINE":
+                d["fora_desde"] = None
         por_filial.setdefault(h["filial_id"], []).append(d)
     for f in filiais:
         f["dispositivos"] = por_filial.get(f["id"], [])
@@ -755,7 +773,7 @@ def dados_geral(db: Banco, cfg: Config, mes: str):
         f["qtd_ok"] = sum(1 for d in rede if d["status"] == "OK")
         f["qtd_ativos"] = sum(1 for d in rede if d["ativo"])
         f["qtd_pcs"] = len(f["dispositivos"]) - len(rede)
-        f["pcs_ok"] = sum(1 for d in f["dispositivos"] if d["origem"] == "agente" and d["status"] == "OK")
+        f["pcs_ok"] = sum(1 for d in f["dispositivos"] if d["origem"] == "agente" and d["status"] in ("OK", "ONLINE"))
     eventos = db.q("SELECT e.ts, e.tipo, e.duracao_s, h.id host_id, h.tipo dtipo, h.nome dnome, h.endereco, "
                    "h.principal, f.id filial_id, f.nome filial FROM eventos e JOIN hosts h ON h.id=e.host_id "
                    "LEFT JOIN filiais f ON f.id=h.filial_id ORDER BY e.ts DESC, e.id DESC LIMIT 40")
@@ -1825,7 +1843,7 @@ def dados_inventario(db, qs):
     for r in db.q(sql, args):
         r["dados"] = json.loads(r["dados"])
         r.pop("mon", None)
-        r["status"] = (r["status"] if r["ativo"] else "PAUSADO") if r["host_id"] else None
+        r["status"] = (status_pc(r["status"], r["ultimo_envio"]) if r["ativo"] else "PAUSADO") if r["host_id"] else None
         r["desinstalar"] = bool(r["desinstalar"])
         itens.append(r)
     vinc = db.q("SELECT g.gateway, g.filial_id, f.nome filial FROM gateways g JOIN filiais f ON f.id=g.filial_id "
@@ -1915,7 +1933,8 @@ def dados_equipamentos(db):
                     inv_id=i["id"] if i else None, tipo=tipos.get(tp.strip().lower(), tp.strip()),
                     nome=(h["nome"] if h else "") or (i["hostname"] if i else ""), hostname=i["hostname"] if i else "",
                     nome_usuario=i["nome_usuario"] if i else "", endereco=h["endereco"] if h else i["ip"],
-                    status=((h["status"] if h["ativo"] else "PAUSADO") if h else None),
+                    status=(((status_pc(h["status"], i["ultimo_envio"]) if i else h["status"]) if h["ativo"] else "PAUSADO")
+                            if h else None),
                     ultimo_ping=h["ultimo_ping"] if h else None, principal=bool(h["principal"]) if h else False,
                     origem="agente" if i else "cadastro", filial_id=h["filial_id"] if h else None,
                     filial=h["filial"] if h else None, fabricante=x.get("fabricante") or "",
@@ -2590,7 +2609,8 @@ def _item_saude(r, vols, media1h, cfg, agora_dt):
     """Situacao de um PC: discos, memoria, processos e alertas."""
     mon = json.loads(r["mon"]) if r.get("mon") else None
     it = dict(id=r["id"], hostname=r["hostname"], nome_usuario=r["nome_usuario"], filial=r["filial"], filial_id=r["filial_id"],
-              host_id=r["host_id"], status=r["status"], ultimo_envio=r["ultimo_envio"], mon_ts=r.get("mon_ts"),
+              host_id=r["host_id"], status=status_pc(r["status"], r["ultimo_envio"]), ultimo_envio=r["ultimo_envio"],
+              mon_ts=r.get("mon_ts"),
               agente_versao=json.loads(r["dados"]).get("agente_versao") if r.get("dados") else None,
               volumes=[], ram=None, processos=[], apps_qtd=None, alertas=[], nivel="ok")
     for v in vols:
@@ -3314,6 +3334,11 @@ def iniciar_servidor_agentes(app, pasta: Path):
         app.impressao = impressao_certificado(cert)
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        # v3.15: o Windows 7 so fala TLS 1.2 com ECDHE + AES-CBC-SHA; as cifras padrao do
+        # OpenSSL 3 nao incluem essas duas. Elas entram no fim da lista: Win 8.1/10/11 continuam
+        # negociando GCM. Continua so TLS 1.2 ou mais novo.
+        ctx.set_ciphers("@SECLEVEL=2:ECDH+AESGCM:ECDH+CHACHA20:ECDH+AES:DHE+AES:!aNULL:!eNULL:!aDSS:!AESCCM:"
+                        "ECDHE-RSA-AES256-SHA:ECDHE-RSA-AES128-SHA")
         ctx.load_cert_chain(cert, chave)
         srv = ServidorAgentes((app.cfg.web_endereco, app.cfg.porta_agente), criar_handler_agente(app))
         srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
@@ -3351,6 +3376,8 @@ def main():
     except Exception as ex:
         log.error("config.ini com erro: %s", ex)
         sys.exit(2)
+    global JANELA_ONLINE_MIN
+    JANELA_ONLINE_MIN = 2 * cfg.intervalo_metricas_min   # v3.15: PC ONLINE sem ping (agente enviou)
     url = f"http://localhost:{cfg.web_porta}"
 
     if args.info:  # usado pelo instalar_servidor.ps1

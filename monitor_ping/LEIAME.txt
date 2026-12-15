@@ -596,7 +596,8 @@ WINDOWS 7 (v3.15, agente 1.7)
 -----------------------------
 O agente roda no Windows 7 SP1 depois de duas instalacoes da Microsoft:
 .NET Framework 4.8 e WMF 5.1 (PowerShell 5.1). O Windows 7 vem com o
-PowerShell 2.0, que nao roda o agente. Windows 8.1, 10 e 11 nao mudam.
+PowerShell 2.0, que nao roda o agente. Windows 10 e 11 nao mudam (8.1: ver
+WINDOWS 8.1, agente 1.9).
   - Servidor: a porta dos agentes aceita tambem as duas cifras que o
     Windows 7 usa no TLS 1.2 (ECDHE-RSA-AES256-SHA e ECDHE-RSA-AES128-SHA).
     Continua so TLS 1.2 ou mais novo; Windows 10/11 continuam em GCM.
@@ -648,6 +649,27 @@ Testado aqui por simulacao (TLS com as cifras do Windows 7, agente sem os
 comandos do Windows 8+, tarefa validada pelo Agendador do Windows,
 preparar_win7.bat com instaladores falsos). Nao foi testado num Windows 7
 de verdade: o piloto confirma.
+
+WINDOWS 8.1 (agente 1.9)
+------------------------
+Ate o agente 1.8 a instalacao falhava no Windows 8.1 com "A instalacao
+falhou. Veja a mensagem acima." e nenhuma mensagem. Causa (confirmada num
+PC 8.1 com PowerShell 5.1): o comando de criar a tarefa agendada do 8.1
+exige a duracao da repeticao junto com o intervalo ("RepetitionInterval e
+RepetitionDuration devem ser especificados juntos"); o Windows 10/11 recusa
+a duracao "sem fim" por esse caminho.
+  - Agente 1.9: antes do Windows 10 a tarefa e criada pelo XML (schtasks),
+    o mesmo caminho do Windows 7. Mesmas regras: SYSTEM, ao ligar e a cada
+    5 min, limite de 10 min. Windows 10/11 continuam pelo caminho de antes.
+  - Erro na instalacao agora aparece na janela do .bat, em vermelho
+    ("ERRO: ..."), alem do agente.log.
+  - Numero do AnyDesk: lido sem a opcao que so existe no PowerShell 5, para
+    funcionar tambem no 8.1 sem o WMF 5.1 (PowerShell 4).
+  - O instalador vem do painel: so traz o agente 1.9 depois que o
+    agente\agente.ps1 novo estiver na pasta do servidor.
+  - Testado aqui por simulacao (escolha do caminho da tarefa por versao do
+    Windows, AnyDesk igual ao do 1.8, erro na tela). A tarefa pelo XML num
+    Windows 8.1 de verdade so o piloto confirma.
 
 INVENTARIO GERAL E TIPOS DE DISPOSITIVO (v3.12)
 -----------------------------------------------

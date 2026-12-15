@@ -31,11 +31,13 @@ param([switch]$Instalar, [switch]$Desinstalar, [switch]$Agora, [switch]$PosAtual
 # Renomear e reiniciar o PC (v1.8): so quando o painel pede (com usuario e senha no painel). Renomear usa o
 #   Rename-Computer e NAO reinicia (o nome vale depois do proximo reinicio). Reiniciar: na hora marcada o usuario
 #   recebe o aviso do Windows e o PC reinicia 10 min depois; se o PC ligou depois da hora marcada, conta como feito.
+# Windows 8.1 (v1.9): a tarefa agendada e criada pelo XML (como no Windows 7): o New-ScheduledTaskTrigger do 8.1
+#   exige a duracao da repeticao, que o Windows 10+ recusa como "sem fim". Erro na instalacao aparece na tela.
 # Desinstalar: desinstalar_agente.bat (como administrador) ou pelo painel do monitor.
 # Gerado pelo Monitor de Filiais em __GERADO__ para __SERVIDOR__
 # ============================================================================================
 $ErrorActionPreference = 'Stop'
-$AgenteVersao = '1.8'
+$AgenteVersao = '1.9'
 $Servidor = '__SERVIDOR__'
 $Chave = '__CHAVE__'
 $Pino = '__PINO__'
@@ -98,7 +100,11 @@ function Ler-AnyDesk {
     try {
         $base = Join-Path $env:ProgramData 'AnyDesk'
         if (Test-Path $base) {
-            $arqs += @(Get-ChildItem -Path $base -Filter 'system.conf' -Recurse -Depth 1 -File -ErrorAction SilentlyContinue |
+            # v1.9: a pasta e um nivel abaixo, sem o -Depth (so existe no PowerShell 5; o Windows 8.1 vem com o 4)
+            $achados = @(Get-Item -LiteralPath (Join-Path $base 'system.conf') -ErrorAction SilentlyContinue) +
+                @(Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue |
+                    ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName 'system.conf') -ErrorAction SilentlyContinue })
+            $arqs += @($achados | Where-Object { $_ -and -not $_.PSIsContainer } |
                 Sort-Object @{ Expression = { $_.DirectoryName -eq $base }; Descending = $true }, @{ Expression = 'LastWriteTime'; Descending = $true })
         }
         $usuarios = @()
@@ -864,7 +870,10 @@ function Pos-Atualizacao([string]$Anterior) {
 $TarefaDescricao = 'Supertex - agente corporativo de inventario. Envia dados de rede, sistema, hardware, espaco em disco, memoria e programas instalados ao Monitor de Filiais da TI. Nao coleta senhas nem arquivos. Pasta: C:\ProgramData\Supertex\AgenteInventario'
 
 function Registrar-Tarefa {
-    if (-not (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)) { Registrar-Tarefa-Xml; return }
+    # v1.9: Windows 8.1 (6.3) e anteriores: o New-ScheduledTaskTrigger exige -RepetitionDuration junto com o intervalo
+    # e o Windows 10+ recusa a duracao "sem fim" por este caminho; o XML (esquema 1.2) vale nos dois
+    if (-not (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue) -or
+        [Environment]::OSVersion.Version.Major -lt 10) { Registrar-Tarefa-Xml; return }
     $acao = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
         -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Pasta\agente.ps1`""
     $noBoot = New-ScheduledTaskTrigger -AtStartup
@@ -991,5 +1000,7 @@ try {
     exit 0
 } catch {
     if (-not $script:ErroRegistrado) { Escrever-Log "Erro: $($_.Exception.Message)" }
+    # v1.9: na instalacao o erro aparece na janela do .bat (antes ia so para o agente.log)
+    if ($Instalar -or $Desinstalar) { Write-Host "ERRO: $($_.Exception.Message)" -ForegroundColor Red }
     exit 1
 }

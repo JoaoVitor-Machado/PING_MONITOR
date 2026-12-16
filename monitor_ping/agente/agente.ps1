@@ -33,11 +33,13 @@ param([switch]$Instalar, [switch]$Desinstalar, [switch]$Agora, [switch]$PosAtual
 #   recebe o aviso do Windows e o PC reinicia 10 min depois; se o PC ligou depois da hora marcada, conta como feito.
 # Windows 8.1 (v1.9): a tarefa agendada e criada pelo XML (como no Windows 7): o New-ScheduledTaskTrigger do 8.1
 #   exige a duracao da repeticao, que o Windows 10+ recusa como "sem fim". Erro na instalacao aparece na tela.
+# Reinstalar (v1.10): a protecao da pasta vale so para a pasta (os arquivos herdam). Ate a 1.9, rodar o .bat de
+#   novo deixava os arquivos que ja existiam sem nenhuma permissao (nem o SYSTEM lia o agente.ps1); a 1.10 conserta.
 # Desinstalar: desinstalar_agente.bat (como administrador) ou pelo painel do monitor.
 # Gerado pelo Monitor de Filiais em __GERADO__ para __SERVIDOR__
 # ============================================================================================
 $ErrorActionPreference = 'Stop'
-$AgenteVersao = '1.9'
+$AgenteVersao = '1.10'
 $Servidor = '__SERVIDOR__'
 $Chave = '__CHAVE__'
 $Pino = '__PINO__'
@@ -935,6 +937,28 @@ function Registrar-Tarefa-Xml([string]$Nome = "$TarefaPasta$TarefaNome", [string
     } finally { Remove-Item $arq -Force -ErrorAction SilentlyContinue }
 }
 
+# v1.10: arquivos da pasta voltam a herdar a permissao da pasta (conserta os que a instalacao 1.5 a 1.9 deixou sem
+# nenhuma). Se nao der (dono e o SYSTEM), apaga o arquivo: a pasta permite e a instalacao grava de novo o que precisa.
+function Reparar-Permissoes {
+    $ErrorActionPreference = 'Continue'   # aviso do icacls no stderr nao vira excecao: vale o codigo de saida
+    $consertados = 0; $apagados = @()
+    foreach ($f in @(Get-ChildItem -LiteralPath $Pasta -Force -ErrorAction SilentlyContinue)) {
+        $ok = $false
+        try { [IO.File]::OpenRead($f.FullName).Dispose(); $ok = $true } catch {}
+        if ($ok -or $f.PSIsContainer) { continue }
+        & icacls.exe $f.FullName /reset /Q *> $null
+        try { [IO.File]::OpenRead($f.FullName).Dispose(); $consertados++; continue } catch {}
+        try { [IO.File]::Delete($f.FullName) } catch {}   # o Remove-Item -Force falha aqui (mexe nos atributos antes)
+        if (-not (Test-Path -LiteralPath $f.FullName)) { $apagados += $f.Name }
+        else { throw "o arquivo $($f.FullName) esta sem permissao e nao foi possivel consertar nem apagar" }
+    }
+    if ($consertados -or $apagados.Count) {
+        $m = "Permissoes: $consertados arquivo(s) consertado(s)" + $(if ($apagados.Count) { "; apagado(s) e gravado(s) de novo: $($apagados -join ', ')" } else { '' })
+        Write-Host $m -ForegroundColor Yellow
+        $script:MsgReparo = $m
+    }
+}
+
 function Instalar-Agente {
     $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -942,8 +966,11 @@ function Instalar-Agente {
     $jaTinha = Test-Path (Join-Path $Pasta 'agente.ps1')
     New-Item -ItemType Directory -Path $Pasta -Force | Out-Null
     # so SYSTEM e Administradores podem mexer na pasta: o script roda como SYSTEM
-    & icacls.exe $Pasta /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T /Q | Out-Null
+    # v1.10: so a pasta (sem /T); os arquivos herdam dela. Com o /T, o icacls tirava a heranca dos arquivos que ja
+    # existiam e nao gravava as permissoes novas neles: ficavam sem nenhuma (reinstalar quebrava o agente)
+    & icacls.exe $Pasta /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /Q | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "icacls falhou ($LASTEXITCODE) ao proteger $Pasta" }
+    Reparar-Permissoes
     Copy-Item -Path $PSCommandPath -Destination (Join-Path $Pasta 'agente.ps1') -Force
     Set-Content -Path $ArqInstalacao -Value ([guid]::NewGuid().ToString()) -Encoding ASCII
     if (Test-Path $ArqEstado) { Remove-Item $ArqEstado -Force }
@@ -962,6 +989,7 @@ function Instalar-Agente {
     ) | Set-Content -Path (Join-Path $Pasta 'LEIA-ME.txt') -Encoding ASCII
 
     Registrar-Tarefa
+    if ($script:MsgReparo) { Escrever-Log $script:MsgReparo }
     Escrever-Log ("Agente $AgenteVersao " + $(if ($jaTinha) { 'atualizado' } else { 'instalado' }) + " (servidor $Servidor).")
     if ($jaTinha) { Write-Host 'Agente ja estava instalado: atualizado (sem duplicar).' -ForegroundColor Yellow }
     Write-Host "Tarefa agendada '$TarefaPasta$TarefaNome' criada (SYSTEM, ao ligar o Windows e a cada 5 min)."

@@ -671,6 +671,29 @@ a duracao "sem fim" por esse caminho.
     Windows, AnyDesk igual ao do 1.8, erro na tela). A tarefa pelo XML num
     Windows 8.1 de verdade so o piloto confirma.
 
+REINSTALAR O AGENTE (agente 1.10)
+---------------------------------
+Do agente 1.5 ao 1.9, rodar o instalar_agente.bat de novo num PC que ja
+tinha o agente deixava os arquivos da pasta C:\ProgramData\Supertex\
+AgenteInventario sem nenhuma permissao (nem o SYSTEM lia o agente.ps1). O
+icacls com /T tirava a heranca dos arquivos que ja existiam e nao gravava
+as permissoes novas neles. Sintomas:
+  - o .bat falha com "O acesso ao caminho ...\agente.ps1 foi negado" (o 1.9
+    mostra a mensagem; os anteriores so "a instalacao falhou");
+  - PC em que a reinstalacao parecia ter dado certo pode ter o agente
+    parado: a tarefa roda e nao consegue ler o agente.ps1 (Inventario >
+    "Parados ha mais de 1 dia").
+Agente 1.10: protege so a pasta (os arquivos herdam dela) e, ao instalar,
+conserta os arquivos que ficaram sem permissao (icacls /reset); se nao der,
+apaga o arquivo e grava de novo (pode apagar o agente.log antigo). A janela
+mostra "Permissoes: N arquivo(s) consertado(s)" quando consertou algo.
+Para consertar um PC: baixar o .bat de novo no painel (ja com o 1.10) e
+rodar como administrador. A atualizacao automatica nao conserta PC com o
+agente parado (ele nao roda).
+Testado aqui com o icacls de verdade numa pasta de teste (sem
+administrador): a instalacao antiga quebra na segunda vez, a 1.10 conserta
+e reinstala 3 vezes seguidas sem erro.
+
 INVENTARIO GERAL E TIPOS DE DISPOSITIVO (v3.12)
 -----------------------------------------------
 A aba Inventario mostra tudo o que esta cadastrado: os dispositivos das

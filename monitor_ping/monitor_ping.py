@@ -24,7 +24,7 @@ Uso:
     pythonw monitor_ping.py                 (segundo plano, abre o navegador)
     python  monitor_ping.py --sem-navegador (com console, para ver o log)
 """
-VERSAO = "3.16"
+VERSAO = "3.17"
 
 import argparse
 import base64
@@ -410,6 +410,11 @@ class Banco:
                     self.con.execute("INSERT INTO tipos_dispositivo VALUES (?, (SELECT COALESCE(MAX(ordem), 0) + 1 "
                                      "FROM tipos_dispositivo), ?)", (r["t"], agora()))
                     log.info("Tipos: '%s' (ja usado em dispositivo) entrou na lista", r["t"])
+            # v3.17: identificadores de PC repetidos (UUID de fabrica igual em mais de um PC)
+            self.con.execute("CREATE TABLE IF NOT EXISTS maquinas_repetidas (maquina TEXT PRIMARY KEY, "
+                             "desde TEXT NOT NULL, origem TEXT NOT NULL)")
+            for m in UUIDS_GENERICOS:
+                self.con.execute("INSERT OR IGNORE INTO maquinas_repetidas VALUES (?,?,'lista')", (m, agora()))
             # v3 -> v3.1: localizacao da filial (CEP, endereco, coordenadas para o mapa)
             col_f = {r[1] for r in self.con.execute("PRAGMA table_info(filiais)")}
             for c, t in (("cep", "TEXT NOT NULL DEFAULT ''"), ("local", "TEXT NOT NULL DEFAULT ''"),
@@ -1617,6 +1622,9 @@ def impressao_certificado(arq_cert: Path):
 # e pingado a cada intervalo_pcs, mas nunca toca alarme, nao gera queda/retorno e nao entra em
 # disponibilidade nem nos contadores de "sem ping". So registro.
 RE_MAQUINA = re.compile(r"^[A-Za-z0-9:._-]{4,90}$")
+# v3.17: UUID de fabrica que se repete em muitas placas-mae (o agente usa o UUID como identidade do PC). Os PCs com
+# identificador desta lista, ou com repeticao detectada no envio, sao separados pela instalacao do agente.
+UUIDS_GENERICOS = ("UUID:03000200-0400-0500-0006-000700080009",)
 CAMPOS_INV_TXT = ("instalacao", "agente_versao", "hostname", "dominio", "usuario", "so", "versao", "build",
                   "arquitetura", "fabricante", "modelo", "serie", "uuid", "cpu", "ip", "mascara", "gateway", "mac",
                   "atualizacao", "anydesk")
@@ -1742,6 +1750,21 @@ def diferencas_inventario(antes, depois):
     return r
 
 
+def _mesmo_pc(inv, d):
+    """v3.17: o envio d e do PC gravado em inv? Instalacao diferente sozinha pode ser o mesmo PC reinstalado; outro
+    PC e instalacao, nome do computador e processador ou MAC diferentes."""
+    if not inv["instalacao"] or not d["instalacao"] or inv["instalacao"] == d["instalacao"]:
+        return True
+    try:
+        a = json.loads(inv["dados"])
+    except ValueError:
+        a = {}
+    up = lambda v: str(v or "").strip().upper()
+    if up(inv["hostname"]) == up(d["hostname"]):
+        return True
+    return not any(up(a.get(k)) and up(d.get(k)) and up(a.get(k)) != up(d.get(k)) for k in ("cpu", "mac"))
+
+
 def receber_inventario(db, d, ip_origem, reprocessar=False):
     """Grava o que o agente mandou. Devolve a resposta para o agente."""
     ts = agora()
@@ -1750,7 +1773,25 @@ def receber_inventario(db, d, ip_origem, reprocessar=False):
         con = db.con
         try:
             con.execute("BEGIN")
-            inv = con.execute("SELECT * FROM inventario WHERE maquina=?", (d["maquina"],)).fetchone()
+            # v3.17: identificador repetido (UUID de fabrica): a chave do PC e identificador#instalacao do agente
+            maq = chave = d["maquina"]
+            if d["instalacao"] and con.execute("SELECT 1 FROM maquinas_repetidas WHERE maquina=?", (maq,)).fetchone():
+                chave = maq + "#" + d["instalacao"]
+            inv = con.execute("SELECT * FROM inventario WHERE maquina=?", (chave,)).fetchone()
+            if chave != maq and inv is None:
+                # registro de antes da separacao: fica com o PC da instalacao gravada nele; o outro ganha um novo
+                ant = con.execute("SELECT * FROM inventario WHERE maquina=?", (maq,)).fetchone()
+                if ant is not None and ant["instalacao"] == d["instalacao"]:
+                    con.execute("UPDATE inventario SET maquina=? WHERE id=?", (chave, ant["id"]))
+                    inv = con.execute("SELECT * FROM inventario WHERE id=?", (ant["id"],)).fetchone()
+                    log.info("Inventario: %s (%s) separado pela instalacao do agente", d["hostname"], maq)
+            elif inv is not None and chave == maq and not reprocessar and not _mesmo_pc(inv, d):
+                con.execute("INSERT OR IGNORE INTO maquinas_repetidas VALUES (?,?,'detectado')", (maq, ts))
+                con.execute("UPDATE inventario SET maquina=? WHERE id=?", (maq + "#" + inv["instalacao"], inv["id"]))
+                log.warning("Inventario: identificador %s repetido em dois PCs (%s e %s): separados pela instalacao "
+                            "do agente", maq, inv["hostname"], d["hostname"])
+                chave = maq + "#" + d["instalacao"]
+                inv = con.execute("SELECT * FROM inventario WHERE maquina=?", (chave,)).fetchone()
             host = None
             if inv and inv["host_id"]:
                 host = con.execute("SELECT * FROM hosts WHERE id=?", (inv["host_id"],)).fetchone()
@@ -1804,7 +1845,7 @@ def receber_inventario(db, d, ip_origem, reprocessar=False):
                 cur = con.execute("INSERT INTO inventario (maquina, host_id, dados, hostname, usuario, ip, gateway, "
                                   "instalacao, ip_desatualizado, primeiro_envio, ultima_mudanca, ultimo_envio, origem_ip) "
                                   "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                                  (d["maquina"], hid, dados_json, d["hostname"], d["usuario"], ip, d["gateway"],
+                                  (chave, hid, dados_json, d["hostname"], d["usuario"], ip, d["gateway"],
                                    d["instalacao"], ip_desat, ts, ts, ts, ip_origem))
                 inv_id = cur.lastrowid
             desinst = inv is not None and inv["desinstalar"] and inv["desinstalar"] == d["instalacao"]

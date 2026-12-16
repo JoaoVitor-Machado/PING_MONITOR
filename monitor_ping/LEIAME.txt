@@ -1,4 +1,4 @@
-MONITOR DE FILIAIS v3.16 (11/12/2026)
+MONITOR DE FILIAIS v3.17 (16/12/2026)
 ====================================
 
 O que faz
@@ -533,6 +533,37 @@ Permissao) e na ficha do programa (linha do PC). Um PC por vez.
   - Agente: o 1.6 chega sozinho pela atualizacao automatica (copiar o
     agente\agente.ps1 novo para a pasta do servidor). PC ainda no 1.5:
     botao desligado ("precisa do agente 1.6").
+
+PCS COM O MESMO IDENTIFICADOR (v3.17)
+-------------------------------------
+O agente identifica o PC pelo UUID da placa-mae. Algumas placas baratas vem
+de fabrica com o mesmo UUID (ex. 03000200-0400-0500-0006-000700080009).
+Ate a v3.16 esses PCs caiam num registro so do inventario, um gravando por
+cima do outro a cada 5 minutos (nome, processador, usuario e IP alternando;
+no Chamados TI o equipamento ligado a esse identificador "trocava" de PC).
+v3.17 (so o servidor; vale para qualquer versao do agente):
+  - UUID da lista de genericos (hoje so o 03000200-...) ou repeticao vista
+    no envio (mesmo identificador, outra instalacao do agente, outro nome
+    do computador e outro processador ou MAC): o PC passa a ser separado
+    pela instalacao do agente. Chave no inventario: UUID#instalacao
+    (aparece no campo "Identificador" do PC).
+  - O registro que ja existia fica com o PC da ultima instalacao gravada
+    nele (o ultimo que mandou antes da atualizacao); o outro PC ganha um
+    registro novo, com o proprio dispositivo de ping.
+  - A repeticao detectada vai para o monitor.log ("identificador ...
+    repetido em dois PCs") e para a tabela maquinas_repetidas.
+  - Mesmo PC reinstalado (mesmo nome, ou mesmo processador e MAC) continua
+    no mesmo registro.
+  - Limite: num PC com UUID repetido, rodar o instalar_agente.bat de novo
+    gera instalacao nova e, portanto, registro novo; o antigo para de
+    receber (aparece em "Parados"). Pode ser removido no painel.
+  - Chamados TI: o equipamento que estava ligado ao identificador antigo
+    perde a ligacao (a chave mudou). No Chamados: desligar o agente desse
+    equipamento e ligar cada PC ao equipamento certo em "PCs do agente".
+Testado aqui na funcao do servidor numa base de teste (o estado de hoje com
+dois PCs alternando, deteccao de UUID repetido fora da lista, reinstalacao
+do mesmo PC, desinstalar so no PC certo). Nao foi testado com os dois PCs
+de verdade.
 
 RENOMEAR E REINICIAR O PC PELO PAINEL (v3.16, agente 1.8)
 --------------------------------------------------------
